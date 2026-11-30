@@ -41,6 +41,13 @@ try:
 except ImportError:
     HAS_TURBO_SOAP = False
 
+try:
+    from procrustes_soap import ProcrustesSOAP
+
+    HAS_PROCRUSTES_SOAP = True
+except ImportError:
+    HAS_PROCRUSTES_SOAP = False
+
 
 class SyntheticSequenceDataset(Dataset):
     """Learnable arithmetic token sequences for offline integration tests."""
@@ -398,6 +405,50 @@ def _soap_groups(model: nn.Module, args: argparse.Namespace) -> list[dict[str, A
     return groups
 
 
+def _procrustes_soap_groups(model: nn.Module, args: argparse.Namespace) -> list[dict[str, Any]]:
+    embedding_ids = _embedding_parameter_ids(model)
+    matrix_params: list[Tensor] = []
+    matrix_names: list[str] = []
+    aux_params: list[Tensor] = []
+    aux_names: list[str] = []
+    for name, parameter in model.named_parameters():
+        if not parameter.requires_grad:
+            continue
+        use_precond = (
+            parameter.ndim == 2
+            and id(parameter) not in embedding_ids
+            and not name.startswith("lm_head.")
+        )
+        if use_precond:
+            matrix_params.append(parameter)
+            matrix_names.append(name)
+        else:
+            aux_params.append(parameter)
+            aux_names.append(name)
+    groups: list[dict[str, Any]] = []
+    if matrix_params:
+        groups.append(
+            {
+                "params": matrix_params,
+                "param_names": matrix_names,
+                "lr": args.learning_rate,
+                "weight_decay": args.weight_decay,
+                "precondition": True,
+            }
+        )
+    if aux_params:
+        groups.append(
+            {
+                "params": aux_params,
+                "param_names": aux_names,
+                "lr": args.soap_fallback_lr,
+                "weight_decay": 0.0,
+                "precondition": False,
+            }
+        )
+    return groups
+
+
 def build_optimizer(model: nn.Module, args: argparse.Namespace, device: torch.device):
     if args.optimizer == "adamw":
         return torch.optim.AdamW(
@@ -510,6 +561,36 @@ def build_optimizer(model: nn.Module, args: argparse.Namespace, device: torch.de
             basis_reset_method=args.soap_reset_method,
             basis_track_stats=args.soap_track_stats,
             covariance_compute_dtype=args.soap_covariance_dtype,
+        )
+    if args.optimizer == "procrustes_soap":
+        if not HAS_PROCRUSTES_SOAP:
+            raise RuntimeError("ProcrustesSOAP is not available in this repository")
+        dtype_map = {"float32": torch.float32, "bfloat16": torch.bfloat16}
+        state_dt = dtype_map[args.procrustes_state_dtype]
+        cov_dt = dtype_map[args.procrustes_cov_dtype]
+        return ProcrustesSOAP(
+            _procrustes_soap_groups(model, args),
+            lr=args.learning_rate,
+            betas=(args.beta1, args.beta2),
+            shampoo_beta=args.soap_shampoo_beta,
+            eps=args.eps,
+            weight_decay=args.weight_decay,
+            proc_freq=args.procrustes_proc_freq,
+            qr_freq=args.procrustes_qr_freq,
+            ns_freq=args.procrustes_ns_freq,
+            panel_frac=args.procrustes_panel_frac,
+            polar_mode=args.procrustes_polar_mode,
+            panel_v_policy=args.procrustes_panel_v_policy,
+            qr_v_policy=args.procrustes_qr_v_policy,
+            qr_backend=args.procrustes_qr_backend,
+            bcgs2_panels=args.procrustes_bcgs2_panels,
+            max_precond_dim=args.soap_max_precond_dim,
+            state_dtype=state_dt,
+            cov_dtype=cov_dt,
+            basis_dtype=state_dt,
+            compute_dtype=state_dt,
+            use_cudagraphs=args.procrustes_cudagraphs,
+            compile_kernels=args.procrustes_compile,
         )
     raise ValueError(f"unknown optimizer {args.optimizer!r}")
 
@@ -1237,6 +1318,14 @@ def optimizer_diagnostics(optimizer) -> dict[str, Any]:
             diagnostics["refresh_predictor_stats_by_shape"] = (
                 predictors_by_shape
             )
+    if getattr(optimizer, "_is_stacked_soap", False):
+        diagnostics["procrustes_soap"] = {
+            "proc_events": len(getattr(optimizer, "proc_refresh_log", [])),
+            "proc_fallbacks": int(getattr(optimizer, "proc_fallbacks", 0)),
+            "qr_events": len(getattr(optimizer, "qr_refresh_log", [])),
+            "qr_fallbacks": int(getattr(optimizer, "qr_fallbacks", 0)),
+            "state_bytes": int(optimizer.state_bytes()) if hasattr(optimizer, "state_bytes") else state_bytes,
+        }
     return diagnostics
 
 
@@ -1459,6 +1548,9 @@ def _move_optimizer_value_exact(value: Any, device: torch.device) -> Any:
 
 def _load_optimizer_state_exact(optimizer, saved: dict[str, Any]) -> None:
     """Load optimizer state without casting BF16 caches to parameter dtype."""
+    if getattr(optimizer, "_is_stacked_soap", False):
+        optimizer.load_state_dict(saved)
+        return
     optimizer.load_state_dict(saved)
     saved_ids = [
         parameter_id
@@ -1864,6 +1956,8 @@ def build_parser() -> argparse.ArgumentParser:
         choices.append("transport_muon")
     if HAS_TURBO_SOAP:
         choices.append("soap")
+    if HAS_PROCRUSTES_SOAP:
+        choices.append("procrustes_soap")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, help="JSON object of argument defaults")
     parser.add_argument("--optimizer", choices=choices, default=default_optimizer)
@@ -2041,6 +2135,36 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--soap-reset-method", choices=("qr", "eigh"), default="qr")
     parser.add_argument("--soap-track-stats", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--soap-covariance-dtype", choices=("float32", "bfloat16"), default="bfloat16")
+
+    parser.add_argument("--procrustes-proc-freq", type=int, default=10)
+    parser.add_argument("--procrustes-qr-freq", type=int, default=50)
+    parser.add_argument("--procrustes-ns-freq", type=int, default=0)
+    parser.add_argument("--procrustes-panel-frac", type=float, default=0.125)
+    parser.add_argument(
+        "--procrustes-polar-mode",
+        choices=("pe10", "qdwh2_pe4", "qdwh5", "qdwh6"),
+        default="pe10",
+    )
+    parser.add_argument(
+        "--procrustes-panel-v-policy",
+        choices=("structured", "dense", "permutation"),
+        default="structured",
+    )
+    parser.add_argument(
+        "--procrustes-qr-v-policy",
+        choices=("dense", "permutation"),
+        default="dense",
+    )
+    parser.add_argument(
+        "--procrustes-qr-backend",
+        choices=("bcgs2", "householder"),
+        default="bcgs2",
+    )
+    parser.add_argument("--procrustes-bcgs2-panels", type=int, default=8)
+    parser.add_argument("--procrustes-cov-dtype", choices=("float32", "bfloat16"), default="float32")
+    parser.add_argument("--procrustes-state-dtype", choices=("float32", "bfloat16"), default="bfloat16")
+    parser.add_argument("--procrustes-cudagraphs", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--procrustes-compile", action=argparse.BooleanOptionalAction, default=True)
     return parser
 
 
