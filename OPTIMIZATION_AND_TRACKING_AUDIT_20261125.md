@@ -1044,6 +1044,367 @@ Ran all `4 arms × 2 fresh seeds (206 & 207) = 8` full `10,000`-call runs (`HORI
 3. **Ultra-lean preset (`fp32C_proc10_qr200_ns50_sV`) cuts refresh overhead to `4.7 ms/call`** (`16.18 ms` total opt, `6.58×` vs. eager FP32), trading `+0.0056` CE vs. `QR50` on 109M — best reserved for wide `n ≥ 4096` / MoE workloads where full `QR` intervals dominate.
 4. **Both production safety guards proved their worth live:** The new exact full-Gram `BCGS2` guard caught **`3 / 95,904` lanes on each seed** (`0.003%`) in `fastqr10_vtrans` (`0` missed `spec_gram > 0.02` events, `end_sg = 0.0055–0.0057`), and the pre-cast `proc` guards caught **`17–30` rare lanes per 10k run** (`0.02%–0.03%`) with `0` NaNs and `0` negative eigenvalues across all 80,000 combined training steps.
 
+---
+
+### 8.14 Structural SOAP Arsenal 4k Screen: Subspace Core/Residual, Block-Splitting, One-Sided & Dynamic-$k$ (2026-12-01, Seed 206)
+
+Before scaling model width/horizon, systematically screened the entire structural SOAP arsenal on the exact same 109M OpenWebText `HORIZON = 4000` (`seed = 206`, `n = 1,024` paired validation docs) benchmark against our full-rank `seed = 206` anchors (§8.12). Preceded by two offline diagnostics on real saved snapshots:
+1. **Fused-weight covariance structure (`d = 1024`, `age = 50..1000`):**
+   - `to_qkv.L` `[Q, K, V]`: `W_V` holds **`82.1% → 62.8%` of trace** (`92.8% → 67.0%` of Frobenius energy), starving `W_Q`/`W_K` inside fused top-$k$ heads; off-block energy `27%` at age 1000.
+   - `ff.proj_in.L` `[gate, up]`: `0.995 → 0.968` cross-block coupling (`48.3%–49.7%` off-block energy; `72%` under arbitrary `4×1024` chunking).
+   - **L vs. R asymmetry:** `R` (activation side) is sharp & slow (`n/16` hits `74–84%`, `stale50` barely drops); `L` (backprop side) is flatter & rotates faster (`stale50` drops `83% → 50%`).
+2. **Offline linear-EMA subspace sketch benchmark (`d = 512`, `age = 0..1000`):**
+   - **`trans_Y` (`Y ← Y_ord (Q_ord^T Q_new)`) + `p = 32` oversampling + sorted guarded `sCholQR3`** captured **`97.8%–99.3%`** of exact `eigh(C)` oracle top-$r$ energy (`to_qkv.L 98.7%`, `to_out.L 97.8%`, `proj_in.L 98.8%`, `proj_out.R 99.3%`) with **`0` `sCholQR3` failures** and `sg = 4–6e-7` (approximate Rayleigh-Ritz degraded capture by `5–7%` and was dropped).
+   - Exact **variance-conserving Core↔Residual `V` transport** (`vc_n = P_l vc + R_perp^2^T vr`, `vr_n = (1 - ||R_perp||_row^2) vr + S_perp^2 vc`, zero $m \times m$ allocation!) passed GPU conservation verification (`energy ratio = 0.999992`).
+
+All 7 new arms passed GPU self-test and completed `4,000` calls with bit-identical startup hashes (`e1e1e3ec9e / e99a8608b4 / 10.937245`) and **`0` Dynamo graph breaks** (sorted by `CE@4000`, anchored against §8.12 full-rank `seed = 206` runs):
+
+| Arm | `CE@200` | `CE@500` | `CE@1000` | `CE@2000` | `CE@3000` | **`CE@4000`** | `FQ CE (3k–4k)` | `opt` ms (`step` ms) | Event medians (ms) | State MB (`Peak GiB`) | `fb` (`p/q`) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|
+| **`[NEW] subspace_L_r192_core_res`** | `5.6674` | `4.8684` | `4.2861` | **`3.9281`** | **`3.7416`** | **`3.6560`** | **`3.6948`** | `18.62` (`309.1`) | `ord 9.4 / sub_ref 114.5` | **`599`** (`7.64`) | `0 / 0` |
+| **`[NEW] subspace_L_r384_core_res`** | `5.6775` | `4.8848` | `4.2949` | `3.9290` | `3.7419` | **`3.6568`** | **`3.6954`** | `21.23` (`314.5`) | `ord 9.7 / sub_ref 126.0` | `710` (`7.75`) | `0 / 0` |
+| `[REF] fp32C_fastqr10_vtrans` | `5.7007` | `4.8879` | `4.2991` | `3.9365` | `3.7473` | `3.6622` | `3.7011` | `31.70` (`325.0`) | `ord 11.4 / qr 214.7` | `1,647` (`8.82`) | `0 / 0` |
+| **`[NEW] split_qkv_only_proc10_qr50_sV`** | **`5.6615`** | **`4.8345`** | `4.2909` | `3.9348` | `3.7486` | **`3.6634`** | **`3.7021`** | `16.66` (`310.6`) | `ord 11.1 / proc 38.2 / qr 179.0` | `1,485` (`8.89`) | `3 / 0` |
+| **`[NEW] block768_all_proc10_qr50_sV`** | `5.6721` | `4.8522` | `4.3000` | `3.9382` | `3.7493` | **`3.6643`** | **`3.7030`** | **`13.06`** (`305.6`) | `ord 10.7 / proc 25.9 / qr 69.6` | `1,080` (`8.69`) | `0 / 0` |
+| **`[NEW] one_sided_fastqr10`** | `5.6809` | `4.8955` | `4.3194` | `3.9380` | `3.7513` | **`3.6672`** | **`3.7054`** | `15.39` (`305.7`) | `ord 6.2 / qr 101.6` | **`473`** (`7.51`) | `0 / 0` |
+| `[NEW] dynamic_k_proc10_qr50_sV` | `5.7040` | `4.9116` | `4.3181` | `3.9440` | `3.7551` | `3.6696` | `3.7084` | `24.11` (`316.6`) | `ord 11.5 / proc 43.6 / qr 244.7` | `1,647` (`9.50`) | `3 / 0` |
+| `[REF] fp32C_proc10_qr50_sV` | `5.6922` | `4.8903` | `4.3156` | `3.9474` | `3.7569` | `3.6705` | `3.7098` | `18.25` (`311.9`) | `ord 11.5 / proc 45.6 / qr 216.2` | `1,647` (`8.94`) | `3 / 0` |
+| `[REF] fp32C_proc10_qr200_ns50_sV` | `5.6901` | `4.8888` | `4.3216` | `3.9501` | `3.7604` | `3.6748` | `3.7136` | `15.99` (`313.6`) | `ord 11.5 / proc 45.8 / qr 218.4` | `1,647` (`8.94`) | `7 / 0` |
+| `[NEW] subspace_both_core_res` | `5.7730` | `5.0002` | `4.3751` | `3.9760` | `3.7820` | `3.6963` | `3.7352` | `16.23` (`306.4`) | `ord 11.9 / sub_ref 56.0` | `474` (`7.52`) | `0 / 0` |
+
+**Paired Per-Document CE Contrasts (`n = 1,024` docs; negative = A better):**
+
+| Contrast (A vs. B) | `ΔCE@500` (`z`) | `ΔCE@4000 ± SE` (`z`) | `ΔFQ (3k–4k) ± SE` (`z`) |
+|---|---:|---:|---:|
+| **`subspace_L_r192_core_res` vs. `fp32C_fastqr10_vtrans`** | **`-0.0195 (-11.0)`** | **`-0.00620 ± 0.00081 (-7.67)`** | **`-0.00629 ± 0.00078 (-8.07)`** |
+| **`subspace_L_r384_core_res` vs. `fp32C_fastqr10_vtrans`** | `-0.0030 (-2.3)` | **`-0.00543 ± 0.00077 (-7.01)`** | **`-0.00561 ± 0.00075 (-7.50)`** |
+| `subspace_L_r192_core_res` vs. `subspace_L_r384_core_res` | `-0.0165 (-10.6)` | `-0.00077 ± 0.00075 (-1.03)` | `-0.00068 ± 0.00071 (-0.96)` |
+| **`subspace_L_r192_core_res` vs. `one_sided_fastqr10`** | **`-0.0271 (-16.8)`** | **`-0.01115 ± 0.00078 (-14.24)`** | **`-0.01061 ± 0.00077 (-13.76)`** |
+| **`split_qkv_only_proc10_qr50_sV` vs. `fp32C_proc10_qr50_sV`** | **`-0.0559 (-18.7)`** | **`-0.00712 ± 0.00072 (-9.88)`** | **`-0.00766 ± 0.00071 (-10.81)`** |
+| `split_qkv_only_proc10_qr50_sV` vs. `fp32C_fastqr10_vtrans` | `-0.0534 (-20.6)` | `+0.00117 ± 0.00080 (+1.46)` | `+0.00105 ± 0.00079 (+1.33)` |
+| **`block768_all_proc10_qr50_sV` vs. `fp32C_proc10_qr50_sV`** | **`-0.0381 (-13.1)`** | **`-0.00619 ± 0.00071 (-8.67)`** | **`-0.00677 ± 0.00069 (-9.74)`** |
+| `block768_all_proc10_qr50_sV` vs. `split_qkv_only_proc10_qr50_sV` | `+0.0177 (+11.5)` | `+0.00093 ± 0.00070 (+1.33)` | `+0.00089 ± 0.00068 (+1.31)` |
+| `one_sided_fastqr10` vs. `fp32C_proc10_qr50_sV` | `+0.0052 (+2.0)` | **`-0.00334 ± 0.00075 (-4.45)`** | **`-0.00439 ± 0.00073 (-6.02)`** |
+| `one_sided_fastqr10` vs. `fp32C_fastqr10_vtrans` | `+0.0076 (+5.3)` | `+0.00495 ± 0.00080 (+6.21)` | `+0.00432 ± 0.00076 (+5.69)` |
+| `dynamic_k_proc10_qr50_sV` vs. `fp32C_proc10_qr50_sV` | `+0.0213 (+9.3)` | `-0.00085 ± 0.00075 (-1.14)` | `-0.00139 ± 0.00072 (-1.93)` |
+| `subspace_both_core_res` vs. `one_sided_fastqr10` | `+0.1047 (+53.5)` | `+0.02919 ± 0.00083 (+35.21)` | `+0.02984 ± 0.00081 (+36.86)` |
+
+**Effective Direction-RMS Parity Check (`||(p - prev*(1-lr*wd))/lr||_RMS`, layer 5):**
+- Verified no hidden LR-inflation confound: while full-rank `fastqr10` exhibits a **transient cold-start suppression** on rank-deficient fused `to_qkv` (`call=50`: `0.0660` vs. `split_qkv=0.1443`, `subspace_L_r192=0.1098`, `one_sided=0.1568`), by steady state (`call=150..250`) all arms converge to matching effective direction RMS (`full_fastqr10`: `to_qkv=0.1287/0.1247, to_out=0.1123/0.1153, proj_in=0.1332/0.1340, proj_out=0.1348/0.1360`; `one_sided`: `0.1311/0.1307, 0.1153/0.1188, 0.1290/0.1360, 0.1257/0.1357`; `split_qkv`: `0.1448/0.1328, 0.1251/0.1191, 0.1431/0.1412, 0.1409/0.1400`; `subspace_L_r192`: `0.1399/0.1379, 0.1143/0.1205, 0.1375/0.1425, 0.1417/0.1456` — note even identically-preconditioned `to_out` is `+4.5%` from trajectory sharpness). Moreover, `one_sided` had the highest early RMS yet *lost* by `+0.0112` to `subspace_L_r192`, whereas `subspace_L_r384` (nearly identical early RMS to `fastqr10`) expanded its lead from `-0.0030` (`@500`) to `-0.0083` (`@1500`) and held `-0.0054` through `@4000`.
+
+**Decisive Arsenal Takeaways & Scaling Impact:**
+1. **Breakthrough #1 — `subspace_L_r192_core_res` strictly beats full two-sided `fastqr10_vtrans` (`-0.00620`, `z = -7.67`) at `1.11×` FP32-AdamW memory:** `599` vs. `1,647 MB` state (`-64%` vs. `ProcrustesSOAP`, `-75%` vs. FP32 SOAP), `opt = 18.62` vs. `31.70 ms` (`1.7×` faster even *before* CUDA-graphing `sub_ref` — the entire wide-side subspace refresh + Core↔Residual transport added only `12.9 ms` = `1.29 ms/step` amortized on top of `one_sided`'s `101.6 ms` small-side `BCGS2`!), and `0` fallbacks. Freezing the low-SNR `(m - r)` tail in a stationary right-SOAP-preconditioned residual eliminates tail-rotation `V`-diffusion while keeping exact 10-step tracking on the top `r` curvature modes. At **7B GQA (`d=4096, ff=11008`)**, `subspace_L (r=d/4)` needs **`46.1 GB`** (`1.07×` FP32 AdamW's `43.3 GB`, vs. `154.8 GB` `proc_full` and `220.9 GB` FP32 SOAP) and cuts ordinary-step FLOPs **`2.90×`** (`226.8` vs. `658.7 TFLOPs/step`).
+2. **Breakthrough #2 — Splitting `QKV` is a massive free win (`-0.00712`, `z = -9.88` vs. fused `proc10_qr50_sV`), and `block768_all` is the fastest full-SOAP option (`13.06 ms` opt):** Decoupling `Q, K, V` prevents `W_V`'s `82%` trace dominance from starving `Q`/`K` (`-0.0559` at call 500!), bringing `split_qkv_only_proc10_qr50_sV` within `+0.00117` (`z = +1.46`) of `fastqr10` at half the opt cost (`16.66 ms`). Splitting SwiGLU into `768×768` blocks (`block768_all_proc10_qr50_sV`) costs `+0.0177` early (`@500`) from discarding `gate↔up` coupling, then converges to `+0.00093` (`z = +1.33`, within noise!) by `3k–4k` while hitting **`13.06 ms` opt** (`8.2×` faster than eager FP32), `1,080 MB` state, and `0` fallbacks.
+3. **Clean eliminations:**
+   - **`dynamic_k_proc10_qr50_sV`:** Only `-0.00085` (`z = -1.14`) vs. fixed `k = n/8` at `+5.9 ms` opt (`24.11 ms`) and `+0.56 GiB` peak VRAM (`k_history` pinned fused `2304×768` at `[72, 24]` = `n/32`, starving `Q`/`K` early at `+0.0213`). Retired.
+   - **`subspace_both_core_res` (naive world-frame residual on both sides):** Loses `+0.02919` (`z = +35.2`) vs. `one_sided_fastqr10` and `+0.04034` vs. `subspace_L_r192` — proving that keeping the small `d` side full-rank (so the residual still gets exact right-SOAP) is critical.
+   - **`one_sided_fastqr10` (`473 MB`, `15.39 ms`, `ord = 6.2 ms`):** Strong ultra-lean floor (beats fused `proc10_qr50_sV` by `-0.00334`, `z = -4.45`), but clearly dominated by `subspace_L_r192_core_res` (`-0.01115`, `z = -14.24`) for only `+126 MB` (`+3.2 ms` ungraphed).
+
+---
+
+### 8.15 Level-Playing-Field Fair-Split 4k Wave: Resolving QKV / SwiGLU Decoupling Confounds (2026-12-01, Seed 206)
+
+Following the §8.14 finding that splitting QKV alone shifted `proc10_qr50_sV` by `-0.00712`, ran a **6-arm level-playing-field 4k wave (`seed = 206`, `HORIZON = 4000`, `n = 1,024` paired docs)** using a zero-mutation optimizer-level `LogicalSplitWrapper` (`qkv_only`: `to_qkv → 3×768×768`; `unfused`: `to_qkv → 3×768×768` + semantic SwiGLU `proj_in → 2×1536×768 [up, gate]`, `proj_out 768×1536` intact). All 6 arms shared bit-identical startup hashes (`e1e1e3ec9e / e99a8608b4 / 10.937245`), **`0` Dynamo graph breaks**, and **`0` QR fallbacks**.
+
+**Complete 16-Arm 4k Frontier Summary (6 new `[FS]` + 7 `[AR]` + 3 `[RF]`, sorted by `CE@4000`):**
+
+| Tag | Arm | `CE@500` | `CE@2000` | **`CE@4000`** | `FQ CE (3k–4k)` | State MB (`Peak GiB`) | `fb` (`p/q`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `[AR]` | **`subspace_L_r192_core_res`** (fused) | `4.8684` | `3.9281` | **`3.6560`** | **`3.6948`** | **`599`** (`7.64`) | `0 / 0` |
+| `[FS]` | **`unfused_fastqr10_vtrans`** | **`4.8345`** | `3.9296` | **`3.6563`** | **`3.6953`** | `1,202` (`8.74`) | `0 / 0` |
+| `[AR]` | `subspace_L_r384_core_res` (fused) | `4.8848` | `3.9290` | `3.6568` | `3.6954` | `710` (`7.75`) | `0 / 0` |
+| `[FS]` | **`unfused_subspace_L_r192`** | `4.8380` | **`3.9280`** | **`3.6572`** | **`3.6956`** | `807` (`8.23`) | `0 / 0` |
+| `[FS]` | **`split_qkv_subspace_L_r192`** | `4.8314` | `3.9282` | **`3.6576`** | **`3.6959`** | `759` (`7.96`) | `0 / 0` |
+| `[FS]` | `split_qkv_fastqr10_vtrans` | **`4.8271`** | `3.9296` | `3.6584` | `3.6970` | `1,485` (`8.80`) | `0 / 0` |
+| `[FS]` | **`split_qkv_one_sided_fastqr10`** | `4.8965` | `3.9317` | **`3.6588`** | **`3.6971`** | **`675`** (`7.88`) | `0 / 0` |
+| `[RF]` | `fp32C_fastqr10_vtrans` (fused) | `4.8879` | `3.9365` | `3.6622` | `3.7011` | `1,647` (`8.82`) | `0 / 0` |
+| `[AR]` | `split_qkv_only_proc10_qr50_sV` | `4.8345` | `3.9348` | `3.6634` | `3.7021` | `1,485` (`8.89`) | `3 / 0` |
+| `[FS]` | `unfused_proc10_qr50_sV` | `4.8418` | `3.9347` | `3.6636` | `3.7022` | `1,202` (`8.83`) | `4 / 0` |
+| `[AR]` | `block768_all_proc10_qr50_sV` | `4.8522` | `3.9382` | `3.6643` | `3.7030` | `1,080` (`8.69`) | `0 / 0` |
+| `[AR]` | `one_sided_fastqr10` (fused) | `4.8955` | `3.9380` | `3.6672` | `3.7054` | `473` (`7.51`) | `0 / 0` |
+| `[RF]` | `fp32C_proc10_qr50_sV` (fused) | `4.8903` | `3.9474` | `3.6705` | `3.7098` | `1,647` (`8.94`) | `3 / 0` |
+
+**Key Level-Playing-Field Paired Contrasts (`n = 1,024` docs; negative = A better):**
+
+| Contrast (A vs. B) | `@500` (`z`) | `@2000` | **`@4000 ± SE` (`z`)** | **`FQ ± SE` (`z`)** |
+|---|---:|---:|---:|---:|
+| **`split_qkv_fastqr10` vs. fused `fastqr10`** | `-0.0608 (-23.5)` | `-0.0069` | **`-0.00383 ± 0.00079 (-4.86)`** | **`-0.00408 ± 0.00075 (-5.47)`** |
+| **`unfused_fastqr10` vs. `split_qkv_fastqr10`** | `+0.0074 (+4.4)` | `+0.0000` | **`-0.00205 ± 0.00068 (-3.03)`** | **`-0.00170 ± 0.00065 (-2.62)`** |
+| **`unfused_fastqr10` vs. fused `fastqr10`** | `-0.0534 (-22.2)` | `-0.0069` | **`-0.00588 ± 0.00079 (-7.49)`** | **`-0.00578 ± 0.00075 (-7.68)`** |
+| **`subspace_L_r192` (fused) vs. `unfused_fastqr10`** | `+0.0339 (+14.8)` | `-0.0015` | **`-0.00032 ± 0.00070 (-0.45)`** | **`-0.00051 ± 0.00069 (-0.74)`** |
+| `split_qkv_subspace_L_r192` vs. `split_qkv_fastqr10` | `+0.0043 (+2.2)` | `-0.0014` | `-0.00079 ± 0.00070 (-1.13)` | `-0.00108 ± 0.00067 (-1.60)` |
+| `unfused_subspace_L_r192` vs. `unfused_fastqr10` | `+0.0035 (+2.6)` | `-0.0016` | `+0.00089 ± 0.00070 (+1.27)` | `+0.00034 ± 0.00067 (+0.51)` |
+| `unfused_proc10_qr50_sV` vs. `unfused_fastqr10` | `+0.0073 (+3.6)` | `+0.0051` | `+0.00726 ± 0.00069 (+10.60)` | `+0.00691 ± 0.00067 (+10.26)` |
+| `unfused_proc10_qr50_sV` vs. `split_qkv_proc10_qr50` | `+0.0073 (+6.0)` | `-0.0000` | `+0.00021 ± 0.00068 (+0.32)` | `+0.00009 ± 0.00066 (+0.13)` |
+| `block768_all_proc10_qr50` vs. `unfused_proc10_qr50` | `+0.0104 (+5.6)` | `+0.0035` | `+0.00072 ± 0.00069 (+1.04)` | `+0.00081 ± 0.00067 (+1.21)` |
+| `split_qkv_one_sided` vs. `split_qkv_fastqr10` | `+0.0694 (+35.7)` | `+0.0021` | `+0.00042 ± 0.00081 (+0.52)` | `+0.00011 ± 0.00077 (+0.15)` |
+| `split_qkv_one_sided` vs. `unfused_fastqr10` | `+0.0620 (+31.9)` | `+0.0021` | **`+0.00247 ± 0.00080 (+3.09)`** | `+0.00181 ± 0.00078 (+2.30)` |
+| `split_qkv_one_sided` vs. fused `one_sided_fastqr10` | `+0.0010 (+0.8)` | `-0.0063` | **`-0.00837 ± 0.00076 (-11.03)`** | **`-0.00829 ± 0.00073 (-11.39)`** |
+| `split_qkv_one_sided` vs. `split_qkv_proc10_qr50` | `+0.0621 (+29.9)` | `-0.0031` | **`-0.00458 ± 0.00084 (-5.48)`** | **`-0.00502 ± 0.00083 (-6.04)`** |
+
+**Crucial Revisions to the Scientific Picture:**
+1. **Clean semantic unfusing (`Q, K, V` + `up, gate`) strictly improves full SOAP in BOTH quality and cost:** Decoupling QKV improved `fastqr10` by `-0.00383 (z = -4.86)`, and decoupling SwiGLU `up`/`gate` added **another `-0.00205 (z = -3.03)`** (`@500: +0.0074 → @2000: 0.0000 → @4000: -0.0020`, *growing* late in training!), for a combined **`-0.00588 (z = -7.49)`** gain while cutting state **`-27%` (`1,647 → 1,202 MB`)** and `QR` event latency `1.73×` (`214.7 → 124.3 ms`). **Standard unfused projections should be the default for full SOAP.**
+2. **Level-playing-field verdict on `subspace_L_r192` — exact statistical parity with the best unfused full-rank SOAP ceiling (`z = -0.45`):** The apparent `-0.0062` win of fused `subspace_L_r192` over fused `fastqr10` was a **fused-weight artifact**! Once full `fastqr10` is cleanly unfused (`3.6563`), all four top configurations sit in exact parity within `0.0016` CE (`subspace_L_r192_core_res 3.6560`, `unfused_fastqr10 3.6563`, `unfused_subspace_L_r192 3.6572`, `split_qkv_subspace_L_r192 3.6576`; `|z| ≤ 1.3`). Remarkably, `subspace_L_r192` **completely immunizes fused weights against the `+0.0059` fusion penalty** while matching the unfused full-SOAP ceiling at **half the state (`599` vs. `1,202 MB`, `1.11×` FP32 AdamW; `46.1 GB` vs. `116.2 GB` unfused `proc_full` at 7B GQA)**.
+3. **Where two-sided SOAP actually earns its keep — Attention (`-0.0084`) vs. MLP wide dim (`-0.0025`, re-widening late!):** Giving `W_Q, W_K, W_V` two-sided SOAP improved `one_sided_fastqr10` by **`-0.00837 (z = -11.03)`** (`3.6672 → 3.6588`), making `split_qkv_one_sided_fastqr10` (`675 MB`) beat `split_qkv_proc10_qr50_sV` (`3.6634`, `1,485 MB`) by `-0.00458 (z = -5.48)`! However, on the MLP wide side, `split_qkv_one_sided` trailed `unfused_fastqr10` by `+0.0620` early (`@500`), nearly caught up at `@2500` (`+0.0003`), and then **re-widened during cooldown (`@3000: +0.0014 → @3500: +0.0016 → @4000: +0.0025, z = +3.09`)** — whereas `subspace_L_r192` tracked `unfused_fastqr10` to `±0.0009` all the way through cooldown.
+4. **True apples-to-apples `proc10_qr50_sV` vs. `fastqr10_vtrans`:** On clean unfused weights, `unfused_proc10_qr50_sV` (`3.6636`) still trails `unfused_fastqr10_vtrans` (`3.6563`) by `+0.00726 (z = +10.60)` at 4k (consistent with fused `+0.00829`), and `block768_all` (`3.6643`) matches `unfused_proc10_qr50_sV` (`+0.00072, z = +1.04`). Thus at `d = 768`, `fastqr10` on the small `d` side + `subspace_L` (or `one_sided`) on the wide MLP side dominates `proc10_qr50` on wide dims; `ProcrustesSOAP (proc10_qr50_sV)` remains the key speedup for the `d × d` side once `d ≥ 4096`.
+
+---
+
+### 8.16 4-Arm × 2-Seed 10k Arsenal Confirmation (2026-12-01, Seeds 206 & 207)
+
+Confirmed the top 4 structural arsenal arms across `10,000` calls × `2` seeds (`206 & 207`, `n = 2,048` pooled validation docs, exact `confirm10k_prod` schedule `[0, 200, 500, 1000, 2000, 3000, 5000, 7500, 9000, 9500, 10000]`), directly paired against all 4 §8.13 fused 10k baselines (`16` total 10k runs). Every run verified bit-identical per-seed startup hashes (`s206: e1e1e3ec9e / e99a8608b4 / 10.937245`; `s207: 5ecfe458f5 / 52a467cccb / 10.941908`), **`0` Dynamo graph breaks**, and **`0 / 0` `proc` and `qr` fallbacks** across all 80,000 combined new steps.
+
+**All 8 Arms × 2 Seeds (`16` Full 10k Runs, Sorted by Pooled `CE@10k`):**
+
+| Wave | Arm | `s206 @10k` | `s207 @10k` | **Pooled `@10k`** | **Pooled `FQ (7.5k–10k)`** | State MB (`Peak GiB`) | `opt` ms (`ord / ref`) | `fb` (`s206 / s207`) |
+|---|---|---:|---:|---:|---:|---:|---|---:|
+| **New** | **`unfused_subspace_L_r192`** | `3.4071` | **`3.4095`** | **`3.4083`** | **`3.4323`** | `807` (`8.23`) | `24.69` (`10.3 / 101.1`) | `0 / 0` |
+| **New** | **`unfused_fastqr10_vtrans`** | **`3.4055`** | `3.4112` | **`3.4084`** | **`3.4324`** | `1,202` (`8.74`) | `26.36` (`9.7 / 106.9`) | `0 / 0` |
+| **New** | **`subspace_L_r192_core_res`** *(fused)* | `3.4064` | `3.4106` | **`3.4085`** | **`3.4326`** | **`599`** (`7.64`) | `23.94` (`10.4 / 123.4`) | `0 / 0` |
+| **New** | **`split_qkv_one_sided_fastqr10`** | `3.4071` | `3.4102` | **`3.4086`** | **`3.4328`** | **`675`** (`7.88`) | **`16.86`** (`7.1 / 83.8`) | `0 / 0` |
+| §8.13 | `fp32C_fastqr10_vtrans` *(fused)* | `3.4100` | `3.4139` | `3.4119` | `3.4363` | `1,647` (`8.82`) | `33.43` (`11.6 / 230.9`) | `3q / 3q` |
+| §8.13 | `fp32_eager_qr10_overlap` *(fused)* | `3.4103` | `3.4141` | `3.4122` | `3.4365` | `2,376` (`9.39`) | `106.53` (`46.2 / 671.2`) | `0 / 0` |
+| §8.13 | `fp32C_proc10_qr50_sV` *(fused)* | `3.4133` | `3.4161` | `3.4147` | `3.4392` | `1,647` (`8.94`) | `18.72` (`11.5 / 45.9 / 231.5`) | `19p / 25p` |
+| §8.13 | `fp32C_proc10_qr200_ns50_sV` *(fused)* | `3.4180` | `3.4227` | `3.4203` | `3.4448` | `1,647` (`8.94`) | `16.18` (`11.5 / 45.9 / 232.8`) | `17p / 30p` |
+
+**Pooled 2-Seed Paired Per-Document Contrasts (`n = 2,048` docs; negative = A better):**
+
+| Contrast (A vs. B) | `s206 @10k` (`z`) | `s207 @10k` (`z`) | **Pooled `@10k ± SE` (`z`)** | **Pooled `FQ ± SE` (`z`)** |
+|---|---:|---:|---:|---:|
+| **`unfused_subspace_L_r192` vs. `unfused_fastqr10`** | `+0.00160 (+2.16)` | `-0.00170 (-2.40)` | **`-0.00005 ± 0.00051 (-0.10)`** | **`-0.00009 ± 0.00048 (-0.18)`** |
+| **`subspace_L_r192_core_res` vs. `unfused_fastqr10`** | `+0.00092 (+1.28)` | `-0.00065 (-0.93)` | **`+0.00014 ± 0.00050 (+0.27)`** | **`+0.00021 ± 0.00048 (+0.44)`** |
+| **`split_qkv_one_sided_fastqr10` vs. `unfused_fastqr10`** | `+0.00156 (+2.12)` | `-0.00099 (-1.36)` | **`+0.00028 ± 0.00052 (+0.55)`** | **`+0.00044 ± 0.00049 (+0.89)`** |
+| `split_qkv_one_sided_fastqr10` vs. `subspace_L_r192` | `+0.00064 (+0.86)` | `-0.00035 (-0.48)` | `+0.00015 ± 0.00052 (+0.28)` | `+0.00023 ± 0.00050 (+0.46)` |
+| **`unfused_fastqr10` vs. fused `fp32_eager_qr10_overlap`** | `-0.00483 (-6.75)` | `-0.00291 (-4.03)` | **`-0.00387 ± 0.00051 (-7.61)`** | **`-0.00413 ± 0.00048 (-8.55)`** |
+| **`unfused_subspace_L_r192` vs. fused `fp32_eager_qr10_overlap`** | `-0.00324 (-4.35)` | `-0.00461 (-6.33)` | **`-0.00393 ± 0.00052 (-7.53)`** | **`-0.00422 ± 0.00050 (-8.51)`** |
+| **`subspace_L_r192_core_res` vs. fused `fp32_eager_qr10_overlap`** | `-0.00391 (-5.39)` | `-0.00356 (-5.07)` | **`-0.00374 ± 0.00051 (-7.40)`** | **`-0.00392 ± 0.00048 (-8.11)`** |
+| **`split_qkv_one_sided_fastqr10` vs. fused `fp32_eager_qr10_overlap`** | `-0.00327 (-4.64)` | `-0.00391 (-5.12)` | **`-0.00359 ± 0.00052 (-6.91)`** | **`-0.00370 ± 0.00050 (-7.46)`** |
+| **`split_qkv_one_sided_fastqr10` vs. fused `fp32C_proc10_qr50_sV`** | `-0.00627 (-8.42)` | `-0.00582 (-7.89)` | **`-0.00605 ± 0.00052 (-11.54)`** | **`-0.00643 ± 0.00050 (-12.80)`** |
+
+**Pooled 2-Seed Long-Horizon Trajectories (`ΔCE(Arm - unfused_fastqr10_vtrans)`):**
+- `unfused_subspace_L_r192`: `@500 +0.0051 → @2k -0.0030 → @5k -0.0011 → @7.5k -0.0002 → @10k -0.0001`
+- `subspace_L_r192_core_res`: `@500 +0.0326 → @2k -0.0006 → @5k -0.0002 → @7.5k +0.0003 → @10k +0.0001`
+- `split_qkv_one_sided_fastqr10`: `@500 +0.0671 → @1k +0.0140 → @2k -0.0012 → @5k -0.0011 → @7.5k +0.0005 → @10k +0.0003`
+- Fused `fp32_eager_qr10_overlap`: `@500 +0.0578 → @2k +0.0124 → @5k +0.0055 → @7.5k +0.0048 → @10k +0.0039` *(persistent!)*
+
+**Final 10k Arsenal Verdict:**
+1. **Unfusing QKV is a permanent long-horizon win (`-0.0036` to `-0.0039` CE, `z = -6.9` to `-7.6`)** that stays rock-solid across `5k → 7.5k → 10k` on both seeds.
+2. **All 4 new arms collapse to an exact `0.00035` CE dead heat at 10k (`|z| ≤ 0.55`), with zero late-horizon spectral degradation on `subspace_L_r192` or `split_qkv_one_sided`:**
+   - **Simplest & fastest 109M–1B champion — `split_qkv_one_sided_fastqr10`:** Two-sided `d×d` SOAP on `Q, K, V, O` + one-sided `d×d` SOAP on MLP (`675 MB` = `1.25×` FP32 AdamW, `-72%` vs. FP32 SOAP; `opt = 16.86 ms` = `6.32×` faster than eager FP32 SOAP even *without* `CUDAGraph`s; `0` fallbacks). Its entire `+0.067` early MLP deficit vanished completely by call `2000` and stayed at `+0.0003 (z = +0.55)` through `10k`. (Still verify at wider `d = 1536, ff = 4096` where MLP aspect ratio grows `2× → 2.67×`!)
+   - **Lowest-memory / fused-weight-safe champion — `subspace_L_r192_core_res` (`599 MB` = `1.11×` FP32 AdamW, `46.1 GB` at 7B GQA) & `unfused_subspace_L_r192` (`807 MB`, best pooled `3.4083`):** Exact parity with `unfused_fastqr10_vtrans` (`-0.00005` / `+0.00014`, `|z| ≤ 0.27`), captures early MLP preconditioning (`@500: +0.005` vs. `+0.067`), immunizes fused weights completely against the `+0.0039` fusion penalty, and acts as insurance if wider MLPs (`4d`) need wide-side curvature at scale.
+   - **Scale synergy (`d ≥ 4096`):** Use `ProcrustesSOAP (proc10_qr50_sV)` on the `d×d` factors + one-sided or `subspace_L` on the `4d` MLP side for sub-cubic refresh **and** `~1.1–1.25×` AdamW state at 7B–70B.
+
+---
+
+### 8.17 Warm-Refresh Shampoo & Subspace Decomposition 4k Screen (2026-12-02, Seed 206)
+
+Explored **zero-`M`/`V`-transport warm-refresh Shampoo** (`T = 1..50`) and alternative subspace decompositions on the exact same 109M `seed = 206` `HORIZON = 4000` benchmark (`n = 1,024` paired docs, bit-identical startup hashes `e1e1e3ec9e / e99a8608b4 / 10.937245`). Preceded by three offline CPU probes on saved `d = 512 / 1024` snapshots:
+1. **Head $\otimes$ HeadDim (`16×64`) Kronecker & Per-Head Block-Diagonal (`d = 1024`, `age = 1000`):** Eliminated immediately — optimal `Kron(16×64)` captured only `1.7%–21.5%` of Frobenius energy (`rC_kron = 0.85–0.97` vs. `rC_I = 0.91–0.995`), and `to_qkv.V` / `to_out.R` held `83%–91%` cross-head covariance energy (killing per-head `64×64` block-diagonal too).
+2. **Gradient-weighted inverse-root accuracy (`d = 512`, `ages 100..1000`):** Measuring $\cos(\hat{P} g, P_{\text{exact}} g)$ for $g \sim \mathcal{N}(0, C)$ showed coupled `Stale50` suffers `1.18×–1.91×` step-norm blowup (`cos = 0.770–0.905`), whereas warm `BCGS2 + Fresh Λ` hit `cos = 0.983–0.998 (1.00–1.01×)` and $O(d \cdot r)$ **Spike-and-Flat Woodbury** (`r = n/4`) hit `cos = 0.942–0.996 (1.00–1.02×)` while slashing `max/mean` eigenvalue ratios from `52–253× → 3.0–3.7×`. Warm matrix-form Halley/Newton failed due to non-commutativity ($C_{\text{old}}^{-1/2}$ does not commute with $C_{\text{new}}$).
+3. **Cold-start coupled-KL calibration catch:** CPU RMS calibration caught a cold-start rank-4 nullspace overshoot on `kl_shampoo_BCGS2_T5` (`RMS = 0.011–0.058`); fixed cleanly via isotropic-blended step-0 init + `age <= 15` every-step warm-in (`RMS = 0.19–0.21` matching SOAP across all 7 arms).
+
+All **7 / 7** arms completed `4,000` calls with **`0 / 0` fallbacks** and **`0` Dynamo graph breaks** (sorted by `CE@4000` alongside key §8.12/§8.14/§8.15 SOAP anchors):
+
+| Wave | Arm | `CE@500` | `CE@2000` | **`CE@4000`** | `FQ (3k–4k)` | State MB (`Peak GiB`) | `opt` ms (`ord / ref`) |
+|---|---|---:|---:|---:|---:|---:|---|
+| SOAP | `subspace_L_r192_core_res` *(fused)* | `4.8684` | `3.9281` | **`3.6560`** | **`3.6948`** | `599` (`7.64`) | `18.62` (`9.4 / 114.5`) |
+| SOAP | `unfused_fastqr10_vtrans` | `4.8345` | `3.9296` | **`3.6563`** | **`3.6953`** | `1,202` (`8.74`) | `32.33` (`15.9 / 124.3`) |
+| **SH** | **`spikeflat_kl_shampoo_T5`** *(2-sided $O(d\cdot r)$, 0 `V`!)* | **`4.7656`** | **`3.9218`** | **`3.6584`** | **`3.6962`** | **`356`** (`7.79`) | `31.81` (`22.9 / 71.1`) |
+| SOAP | `split_qkv_one_sided_fastqr10` | `4.8965` | `3.9317` | `3.6588` | `3.6971` | `675` (`7.88`) | `20.55` (`12.4 / 114.8`) |
+| **SH** | **`kl_shampoo_BCGS2_T1`** *(every step `T=1`, 0 `V`)* | `4.8355` | `3.9303` | **`3.6611`** | **`3.6992`** | `675` (`7.88`) | `117.86` (`ref 119.4`) |
+| SOAP | `fp32C_fastqr10_vtrans` *(fused)* | `4.8879` | `3.9365` | `3.6622` | `3.7011` | `1,647` (`8.82`) | `31.70` (`11.4 / 214.7`) |
+| **SH** | `kl_shampoo_BCGS2_T5` *(0 `V`)* | `4.8828` | `3.9474` | `3.6767` | `3.7148` | `675` (`7.88`) | `22.06` (`6.6 / 83.4`) |
+| **SH** | `corr_shampoo_spd_T5` *(Adam-first SPD sandwich)* | `4.9383` | `3.9503` | `3.6780` | `3.7157` | `810` (`8.01`) | `21.90` (`6.8 / 82.9`) |
+| SOAP | `subspace_both_core_res` *(naive 2-sided $O(d\cdot r)$)* | `5.0002` | `3.9760` | `3.6963` | `3.7352` | `474` (`7.52`) | `16.23` (`11.9 / 56.0`) |
+| **SH** | `shampoo_graft_BCGS2_T5` *(classic Adam-grafted)* | `4.9333` | `3.9868` | `3.7029` | `3.7426` | `810` (`8.01`) | `35.60` (`16.9 / 119.8`) |
+| **SH** | `shampoo_graft_T50` *(stale `eigh`)* | `5.0504` | `4.0075` | `3.7203` | `3.7612` | `810` (`8.01`) | `22.69` (`6.9 / 790.9`) |
+| **SH** | `shampoo_graft_Q50_lam1` *(stale `Q50` + fresh $\Lambda$)* | `5.1068` | `4.0210` | `3.7356` | `3.7756` | `675` (`7.88`) | `24.51` (`8.6 / 798.2`) |
+
+**Key Paired Per-Document Contrasts (`n = 1,024` docs; negative = A better):**
+
+| Contrast (A vs. B) | `@500` (`z`) | `@2000` | **`@4000 ± SE` (`z`)** | **`FQ ± SE` (`z`)** |
+|---|---:|---:|---:|---:|
+| **`spikeflat_kl_shampoo_T5` vs. `unfused_fastqr10`** | `-0.0689 (-16.1)` | `-0.0078` | `+0.00211 ± 0.00081 (+2.62)` | **`+0.00095 ± 0.00080 (+1.18)`** |
+| **`spikeflat_kl_shampoo_T5` vs. `split_qkv_one_sided` SOAP** | `-0.1309 (-24.9)` | `-0.0098` | **`-0.00036 ± 0.00075 (-0.48)`** | **`-0.00086 ± 0.00072 (-1.19)`** |
+| **`spikeflat_kl_shampoo_T5` vs. fused `fp32C_fastqr10`** | `-0.1223 (-24.3)` | `-0.0146` | **`-0.00378 ± 0.00078 (-4.85)`** | **`-0.00483 ± 0.00076 (-6.35)`** |
+| **`spikeflat_kl_shampoo_T5` vs. naive `subspace_both`** | `-0.2346 (-37.1)` | `-0.0542` | **`-0.03791 ± 0.00080 (-47.54)`** | **`-0.03899 ± 0.00078 (-49.68)`** |
+| **`spikeflat_kl_shampoo_T5` vs. `kl_shampoo_BCGS2_T5`** | `-0.1172 (-28.5)` | `-0.0256` | **`-0.01822 ± 0.00073 (-24.96)`** | **`-0.01854 ± 0.00072 (-25.62)`** |
+| **`spikeflat_kl_shampoo_T5` vs. `kl_shampoo_BCGS2_T1`** | `-0.0699 (-15.6)` | `-0.0084` | **`-0.00268 ± 0.00072 (-3.69)`** | **`-0.00296 ± 0.00070 (-4.25)`** |
+| **`kl_shampoo_BCGS2_T1` vs. `kl_shampoo_BCGS2_T5`** | `-0.0473 (-25.3)` | `-0.0172` | **`-0.01555 ± 0.00072 (-21.54)`** | **`-0.01558 ± 0.00070 (-22.38)`** |
+| `kl_shampoo_BCGS2_T1` vs. `split_qkv_one_sided` SOAP | `-0.0610 (-27.1)` | `-0.0014` | `+0.00232 ± 0.00076 (+3.04)` | `+0.00210 ± 0.00074 (+2.86)` |
+| **`corr_shampoo_spd_T5` vs. `shampoo_graft_BCGS2_T5`** | `+0.0050 (+2.7)` | `-0.0365` | **`-0.02485 ± 0.00080 (-31.09)`** | **`-0.02690 ± 0.00077 (-34.72)`** |
+| `corr_shampoo_spd_T5` vs. `kl_shampoo_BCGS2_T5` | `+0.0555 (+21.4)` | `+0.0029` | `+0.00135 ± 0.00077 (+1.74)` | `+0.00094 ± 0.00076 (+1.23)` |
+| **`shampoo_graft_BCGS2_T5` vs. `shampoo_graft_T50`** | `-0.1171 (-55.0)` | `-0.0207` | **`-0.01741 ± 0.00078 (-22.35)`** | **`-0.01862 ± 0.00075 (-24.79)`** |
+| `shampoo_graft_Q50_lam1` vs. `shampoo_graft_T50` | `+0.0564 (+30.5)` | `+0.0135` | `+0.01536 ± 0.00080 (+19.09)` | `+0.01440 ± 0.00079 (+18.26)` |
+
+**Decisive Takeaways:**
+1. **Breakthrough — Strict $O(d \cdot r)$ `SpikeFlatKLShampoo` (`356 MB` = `0.66×` FP32 AdamW; `14.3 GB` = `0.34×` AdamW at 7B; `148 GB` = `0.29×` AdamW vs. `2,341 GB` FP32 SOAP at 70B!):** By pairing our `trans_Y` linear-EMA coupled KL sketch with the exact trace-calibrated Woodbury flat tail $\tau = (\sigma_\perp^2 + \epsilon)^{-1/2}$, `spikeflat_kl_shampoo_T5` **crushed naive two-sided $O(d \cdot r)$ SOAP (`subspace_both`) by `-0.0379` CE (`z = -47.5`)**, **crushed full-rank `kl_shampoo_BCGS2_T5` by `-0.0182` (`z = -25.0`)**, **beat even `T = 1` full-rank KL-Shampoo (`-0.0027`) and `split_qkv_one_sided` SOAP (`-0.0004` / `FQ -0.0009`)**, and landed within `+0.00095` `FQ` (`+0.0021` `@4000`) of full two-sided unfused SOAP (`3.6563`, `1,202 MB`) with **zero `V` buffer and zero $d \times d$ matrices**! *Caveat to test at 10k:* its lead over `unfused_fastqr10` (`-0.0689` `@500` → `-0.0078` `@2k`) crossed zero during cooldown (`@3k 0.0000 → @4k +0.0021`), so a 10k confirmation (plus `T = 1/2` and optional `V^{-1/4}` sandwich) is needed to see whether it holds parity or drifts slightly behind SOAP at long horizons.
+2. **Warm refresh frequency is massive on Shampoo (`T = 1` vs. `T = 5` = `-0.0156`, `T = 5` vs. `T = 50` = `-0.0174`):** Zero `M`/`V` transport makes frequent basis refresh pure upside — `kl_shampoo_BCGS2_T1` jumped `-0.0156` (`z = -21.5`) over `T = 5`, closing to `+0.0023` of `split_qkv_one_sided` SOAP. Keeping `Q` fresh (`T = 5`) beat stale `Q50 + fresh Λ` by `-0.0328` (`z = -41.0`) because drifting `Q50` smears Rayleigh diagonals.
+3. **Classic Adam-grafted Shampoo is retired; Adam-first `corr_shampoo_spd_T5` (`3.6780`) beat it by `-0.0249` (`z = -31.1`) and tied full `kl_shampoo_BCGS2_T5` (`3.6767`):** Both cut ordinary-step time nearly in half (`6.6–6.8 ms` vs. `11.4 ms` SOAP) via `P_L M P_R`, and combining Adam-first `V^{-1/4}` SPD-sandwich with **coupled KL / Spike-and-Flat** is an attractive next hybrid.
+
+---
+
+### 8.18 3-Arm Spike-and-Flat KL-Shampoo Upgrade 4k Screen (2026-12-02, Seed 206)
+
+Targeted the three open questions from §8.17 on the exact same frozen 109M OpenWebText `HORIZON = 4000` (`seed = 206`, `n = 1,024` paired docs) benchmark: (1) does **every-step `T = 1`** warm refresh push $O(d \cdot r)$ `SpikeFlatKLShampoo` (`356 MB`, zero `V`, zero $d \times d$) past full two-sided SOAP; (2) does adding an **Adam-first `V^{-1/4}` SPD sandwich** (`491 MB`, zero `V` transport) fix zero-`V` `T = 5`'s late-cooldown fade; and (3) does an **RMS-matched `0.85×` LR control** (`effRMS = 0.172`, matching `unfused_fastqr10`'s `0.162–0.183`) rule out an LR-scaling artifact? All 3 arms passed CUDA self-test (`0` graph breaks) and completed `4,000` calls on pristine unloaded RTX 5090s with bit-identical startup hashes (`e1e1e3ec9e / e99a8608b4 / 10.937245`), **`0 / 0` fallbacks**, and **`0` Dynamo graph breaks**:
+
+| Wave | Arm | `CE@200` | `CE@500` | `CE@1000` | `CE@2000` | `CE@3000` | `CE@3500` | **`CE@4000`** | **`FQ (3k–4k)`** | State MB (`Peak GiB`) | `opt` ms (`ord / ref`, `step`) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **§8.18** | **`spikeflat_kl_shampoo_T1`** *(0 `V`, 0 $d{\times}d$)* | **`5.5868`** | **`4.7266`** | **`4.2551`** | **`3.9134`** | **`3.7333`** | **`3.6806`** | **`3.6506`** | **`3.6882`** | **`356`** (`7.79`) | `43.29` (`— / 43.3`, `327.2`)* |
+| **§8.18** | **`spikeflat_kl_adam_sandwich_T5`** *(0 `V`-trans)* | `5.6240` | `4.7812` | `4.2740` | `3.9176` | `3.7365` | `3.6838` | **`3.6534`** | **`3.6912`** | **`491`** (`7.92`) | **`18.20`** (`12.3 / 42.2`, `308.4`) |
+| SOAP | `subspace_L_r192_core_res` *(fused)* | `5.6674` | `4.8684` | `4.2861` | `3.9281` | `3.7416` | `3.6867` | `3.6560` | `3.6948` | `599` (`7.64`) | `18.62` (`9.4 / 114.5`, `309.1`) |
+| SOAP | `unfused_fastqr10_vtrans` | `5.6636` | `4.8345` | `4.2839` | `3.9296` | `3.7418` | `3.6877` | `3.6563` | `3.6953` | `1,202` (`8.74`) | `32.33` (`15.9 / 124.3`, loaded) |
+| **§8.18** | **`spikeflat_kl_shampoo_T5_lr0.85x`** *(RMS ctrl)* | `5.6164` | `4.7499` | `4.2638` | `3.9175` | `3.7389` | `3.6874` | **`3.6577`** | **`3.6947`** | **`356`** (`7.79`) | **`18.41`** (`12.4 / 42.2`, `308.3`) |
+| §8.17 | `spikeflat_kl_shampoo_T5` (`1.0×` LR) | `5.6158` | `4.7656` | `4.2747` | `3.9218` | `3.7418` | `3.6884` | `3.6584` | `3.6962` | `356` (`7.79`) | `31.81` (`22.9 / 71.1`, loaded) |
+| SOAP | `split_qkv_one_sided_fastqr10` | `5.7074` | `4.8965` | `4.2994` | `3.9317` | `3.7432` | `3.6893` | `3.6588` | `3.6971` | `675` (`7.88`) | `20.55` (`12.4 / 114.8`, loaded) |
+| §8.17 | `kl_shampoo_BCGS2_T1` *(full-rank `T=1`)* | `5.6390` | `4.8355` | `4.2947` | `3.9303` | `3.7450` | `3.6915` | `3.6611` | `3.6992` | `675` (`7.88`) | `117.86` (`ref 119.4`, loaded) |
+| SOAP | `fp32C_fastqr10_vtrans` *(fused)* | `5.7007` | `4.8879` | `4.2991` | `3.9365` | `3.7473` | `3.6937` | `3.6622` | `3.7011` | `1,647` (`8.82`) | `31.70` (`11.4 / 214.7`, `325.0`) |
+
+*\*Note: `_subspace_refresh_factor` ran uncompiled eager Python (`~30 ms` refresh delta); compiling/CUDA-graphing it cuts `T = 1` projected opt time to `~22–26 ms` (and `T = 2` to `~17–19 ms`). Pristine unloaded `T = 5` timing confirmed at `18.20–18.41 ms` (`ord 12.3 / ref 42.2`, `step 308.3–308.4 ms`).*
+
+**Exact Paired Per-Document Contrasts (`n = 1,024` docs; negative = A better):**
+
+| Contrast (A vs. B) | `@500` (`z`) | `@2000` (`z`) | **`@4000 ± SE` (`z`)** | **`FQ (3k–4k) ± SE` (`z`)** |
+|---|---:|---:|---:|---:|
+| **`spikeflat_kl_shampoo_T1` vs. `unfused_fastqr10`** | `-0.1079 (-34.9)` | `-0.0162 (-13.8)` | **`-0.00572 ± 0.00080 (-7.19)`** | **`-0.00709 ± 0.00079 (-8.99)`** |
+| **`spikeflat_kl_shampoo_T1` vs. `subspace_L_r192_core_res`** | `-0.1418 (-31.6)` | `-0.0147 (-11.2)` | **`-0.00540 ± 0.00085 (-6.34)`** | **`-0.00658 ± 0.00086 (-7.69)`** |
+| **`spikeflat_kl_shampoo_T1` vs. `split_qkv_one_sided`** | `-0.1700 (-40.3)` | `-0.0183 (-17.1)` | **`-0.00819 ± 0.00074 (-11.08)`** | **`-0.00890 ± 0.00072 (-12.43)`** |
+| **`spikeflat_kl_shampoo_T1` vs. fused `fp32C_fastqr10`** | `-0.1613 (-34.7)` | `-0.0231 (-21.7)` | **`-0.01160 ± 0.00075 (-15.40)`** | **`-0.01287 ± 0.00073 (-17.69)`** |
+| **`spikeflat_kl_shampoo_T1` vs. full-rank `kl_shampoo_BCGS2_T1`** | `-0.1089 (-44.3)` | `-0.0169 (-18.4)` | **`-0.01050 ± 0.00074 (-14.17)`** | **`-0.01100 ± 0.00070 (-15.61)`** |
+| **`spikeflat_kl_shampoo_T1` vs. `spikeflat_kl_shampoo_T5`** | `-0.0390 (-10.2)` | `-0.0085 (-10.3)` | **`-0.00783 ± 0.00072 (-10.83)`** | **`-0.00804 ± 0.00068 (-11.81)`** |
+| `spikeflat_kl_shampoo_T1` vs. `spikeflat_kl_adam_sandwich_T5` | `-0.0546 (-22.3)` | `-0.0043 (-4.9)` | **`-0.00275 ± 0.00069 (-3.97)`** | **`-0.00305 ± 0.00067 (-4.55)`** |
+| **`spikeflat_kl_adam_sandwich_T5` vs. `unfused_fastqr10`** | `-0.0533 (-28.4)` | `-0.0120 (-10.7)` | **`-0.00297 ± 0.00076 (-3.89)`** | **`-0.00405 ± 0.00076 (-5.35)`** |
+| **`spikeflat_kl_adam_sandwich_T5` vs. `subspace_L_r192_core_res`** | `-0.0872 (-24.4)` | `-0.0104 (-8.6)` | **`-0.00265 ± 0.00084 (-3.14)`** | **`-0.00354 ± 0.00085 (-4.18)`** |
+| **`spikeflat_kl_adam_sandwich_T5` vs. `split_qkv_one_sided`** | `-0.1154 (-38.5)` | `-0.0140 (-13.0)` | **`-0.00543 ± 0.00072 (-7.50)`** | **`-0.00586 ± 0.00071 (-8.21)`** |
+| **`spikeflat_kl_adam_sandwich_T5` vs. fused `fp32C_fastqr10`** | `-0.1067 (-31.1)` | `-0.0188 (-18.7)` | **`-0.00885 ± 0.00077 (-11.43)`** | **`-0.00983 ± 0.00075 (-13.18)`** |
+| **`spikeflat_kl_adam_sandwich_T5` vs. `spikeflat_kl_shampoo_T5`** | `+0.0155 (+3.9)` | `-0.0042 (-5.2)` | **`-0.00508 ± 0.00073 (-6.98)`** | **`-0.00500 ± 0.00071 (-7.07)`** |
+| **`spikeflat_kl_adam_sandwich_T5` vs. `corr_shampoo_spd_T5`** | `-0.1572 (-38.2)` | `-0.0327 (-36.2)` | **`-0.02465 ± 0.00078 (-31.52)`** | **`-0.02448 ± 0.00077 (-31.99)`** |
+| **`spikeflat_kl_shampoo_T5_lr0.85x` vs. `spikeflat_kl_shampoo_T5`** | `-0.0157 (-3.9)` | `-0.0044 (-5.6)` | `-0.00076 ± 0.00071 (-1.06)` | **`-0.00156 ± 0.00069 (-2.25)`** |
+| `spikeflat_kl_shampoo_T5_lr0.85x` vs. `unfused_fastqr10` | `-0.0846 (-31.1)` | `-0.0121 (-10.8)` | `+0.00135 ± 0.00078 (+1.72)` | `-0.00061 ± 0.00077 (-0.79)` |
+
+**Decisive Takeaways & Next Gate:**
+1. **New All-Time 4k Champion — `spikeflat_kl_shampoo_T1` (`356 MB` = `0.66×` FP32 AdamW on 2D blocks; `18.0 GB` = `0.36×` AdamW at 7B; `152 GB` = `0.30×` AdamW vs. `2,345 GB` FP32 SOAP at 70B):** Beat **every single optimizer ever tested on this benchmark**, including full two-sided unfused SOAP (`-0.00572`, `z = -7.19`; `FQ -0.00709`, `z = -8.99` at `3.4×` less state), fused `fp32C_fastqr10` (`-0.01160`, `z = -15.40` at `4.6×` less state), and full-rank `T = 1` KL-Shampoo (`-0.01050`, `z = -14.17` at `1.9×` less state and `2.7×` faster). Crucially, beating *full-rank* `T = 1` KL-Shampoo by `-0.0105` proves the flat Woodbury tail $\tau = (\sigma_\perp^2 + \epsilon)^{-1/2}$ acts as beneficial spectral Ledoit-Wolf shrinkage against noisy small-eigenvalue inversion.
+2. **Best Speed-Memory-Quality Sweet Spot — `spikeflat_kl_adam_sandwich_T5` (`491 MB` = `0.91×` FP32 AdamW; `30.1 GB` = `0.60×` AdamW at 7B; `opt = 18.20 ms` = `5.85×` faster than FP32 eager SOAP):** Coupling the Adam-first `V^{-1/4}` SPD sandwich with Spike-and-Flat KL beat every SOAP arm (`-0.00297`, `z = -3.89` vs. `unfused_fastqr10`; `FQ -0.00405`, `z = -5.35`), crushed uncoupled `corr_shampoo_spd_T5` by `-0.02465` (`z = -31.5`), and cured zero-`V` `T = 5`'s late-cooldown fade (`-0.00508`, `z = -6.98` despite starting `+0.0155` slower at `@500`).
+3. **LR-mismatch critique refuted:** `spikeflat_kl_shampoo_T5_lr0.85x` (exact SOAP-matched RMS `0.172`) *improved* over `1.0×` LR at every checkpoint (`FQ 3.6947` vs. `3.6962`, `z = -2.25`), proving the Spike-and-Flat KL advantage is geometric, not an aggressive-LR artifact.
+4. **Mandatory next gate (`10k` 2-seed confirmation + missing `T1/T2 + sandwich` combo):** Although `sf_kl_T1` (`-0.0057`) and `sf_kl_adam_sandwich_T5` (`-0.0030`) remained decisively ahead through `@4000`, their lead over `unfused_fastqr10` narrowed across `2k → 3k → 4k` (`-0.0162 → -0.0084 → -0.0057` and `-0.0120 → -0.0052 → -0.0030`). Confirming `spikeflat_kl_shampoo_T1`, `spikeflat_kl_adam_sandwich_T5`, and the untested **`spikeflat_kl_adam_sandwich_T1`** (and/or `T2`) on `10k × 2 seeds (206 & 207)` directly against §8.16's `3.4083–3.4086` SOAP champions is the decisive long-horizon test.
+
+---
+
+### 8.19 Compiled Stacked Refresh & 5-Arm Spike-and-Flat `T1/T2 / LR / Rank` 4k Screen (2026-12-02, Seed 206)
+
+First eliminated the eager Python refresh bottleneck inside `SpikeFlatKLShampoo` by fusing gauge-balancing, stacked `2*b` `sCholQR3` (for square shapes), `trans_Y`, Woodbury extraction, and safe lane-masked writes into a single `torch.compile(fullgraph=True, dynamic=False)` kernel (`_refresh_spikeflat_pair`) with **one CPU-GPU `all_ok` sync per step** and exact per-lane Householder QR fallback (`_householder_fallback_lane`). Verified on RTX 5090 before launch:
+- **Refresh kernel speedup (full 109M shapes, IEEE FP32 `allow_tf32=False`):** `~30 ms` eager training refresh → **`15.04 ms`** compiled stacked (`Static CUDAGraph = 16.80 ms`; `sCholQR2 = 12.85 ms`).
+- **Unloaded real 109M steady-state compiled optimizer timings:** `spikeflat_kl_adam_sandwich_T1 = 26.97 ms` (down `-38%` from `43.3 ms` eager!), `spikeflat_kl_shampoo_T2 = 18.30 ms` (`ord 10.03 / ref 26.73 ms`), `spikeflat_kl_adam_sandwich_T2 = 18.81 ms` (`ord 10.46 / ref 27.18 ms`), `spikeflat_kl_shampoo_T1_r8 = 18.88 ms` (`273 MB` = `0.51×` FP32 AdamW).
+- **Safety & parity checks passed:** `0` Dynamo graph breaks across all 5 new arms, 30-step compiled-vs-eager parity `|Δloss| = 1.94e-4`, and forced rank-1 singular-lane fallback cleanly triggered `proc_fallbacks = 1` with finite parameters.
+
+Completed all **5 / 5** 4k arms (`seed = 206`, `HORIZON = 4000`, `n = 1,024` paired docs) with bit-identical startup hashes (`e1e1e3ec9e / e99a8608b4 / 10.937245`), **`0 / 0` fallbacks**, and **`0` Dynamo graph breaks** (sorted alongside §8.18 and SOAP anchors):
+
+| Wave | Arm | `@500` | `@1000` | `@2000` | `@3000` | `@3500` | **`@4000`** | **`FQ (3k–4k)`** | State MB (`Peak GiB`) | Unloaded compiled `opt` ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **§8.19** | **`spikeflat_kl_shampoo_T1_lr0.85x`** *(0 `V`, RMS-matched)* | **`4.7218`** | **`4.2469`** | **`3.9061`** | **`3.7277`** | **`3.6753`** | **`3.6460`** | **`3.6830`** | **`356`** (`7.79`) | `~26.5` |
+| **§8.19** | **`spikeflat_kl_adam_sandwich_T1`** *(1.0× LR)* | `4.7517` | `4.2545` | `3.9111` | `3.7320` | `3.6790` | **`3.6489`** | **`3.6867`** | `491` (`7.92`) | **`26.97`** |
+| §8.18 | `spikeflat_kl_shampoo_T1` *(1.0× LR)* | `4.7266` | `4.2551` | `3.9134` | `3.7333` | `3.6806` | `3.6506` | `3.6882` | `356` (`7.79`) | `~26.5` |
+| **§8.19** | **`spikeflat_kl_adam_sandwich_T2`** *(1.0× LR)* | `4.7560` | `4.2591` | `3.9127` | `3.7330` | `3.6808` | **`3.6507`** | **`3.6882`** | `491` (`7.92`) | **`18.81`** |
+| **§8.19** | **`spikeflat_kl_shampoo_T2`** *(0 `V`, 1.0× LR)* | `4.7372` | `4.2617` | `3.9140` | `3.7345` | `3.6815` | **`3.6513`** | **`3.6891`** | **`356`** (`7.79`) | **`18.30`** |
+| §8.18 | `spikeflat_kl_adam_sandwich_T5` | `4.7812` | `4.2740` | `3.9176` | `3.7365` | `3.6838` | `3.6534` | `3.6912` | `491` (`7.92`) | `~13.8` |
+| SOAP | `subspace_L_r192_core_res` *(fused)* | `4.8684` | `4.2861` | `3.9281` | `3.7416` | `3.6867` | `3.6560` | `3.6948` | `599` (`7.64`) | `18.62` |
+| SOAP | `unfused_fastqr10_vtrans` | `4.8345` | `4.2839` | `3.9296` | `3.7418` | `3.6877` | `3.6563` | `3.6953` | `1,202` (`8.74`) | `26.36` |
+| SOAP | `split_qkv_one_sided_fastqr10` | `4.8965` | `4.2994` | `3.9317` | `3.7432` | `3.6893` | `3.6588` | `3.6971` | `675` (`7.88`) | `16.86` |
+| **§8.19** | **`spikeflat_kl_shampoo_T1_r8`** *(`r = d/8`, 0.51× AdamW)* | `4.7418` | `4.2722` | `3.9256` | `3.7451` | `3.6919` | `3.6620` | `3.6997` | **`273`** (`7.71`) | **`18.88`** |
+| SOAP | `fp32C_fastqr10_vtrans` *(fused)* | `4.8879` | `4.2991` | `3.9365` | `3.7473` | `3.6937` | `3.6622` | `3.7011` | `1,647` (`8.82`) | `31.70` |
+
+**Exact Paired Per-Document Contrasts (`n = 1,024` docs; negative = A better):**
+
+| Contrast (A vs. B) | `@500` (`z`) | `@2000` (`z`) | **`@4000 ± SE` (`z`)** | **`FQ (3k–4k) ± SE` (`z`)** |
+|---|---:|---:|---:|---:|
+| **`sf_kl_T1_lr0.85x` vs. `unfused_fastqr10`** | `-0.1127 (-35.1)` | `-0.0235 (-20.5)` | **`-0.01034 ± 0.00080 (-12.86)`** | **`-0.01227 ± 0.00081 (-15.10)`** |
+| **`sf_kl_T1_lr0.85x` vs. `subspace_L_r192_core_res`** | `-0.1465 (-32.1)` | `-0.0219 (-17.2)` | **`-0.01002 ± 0.00089 (-11.27)`** | **`-0.01176 ± 0.00091 (-12.99)`** |
+| **`sf_kl_T1_lr0.85x` vs. `split_qkv_one_sided`** | `-0.1747 (-40.7)` | `-0.0255 (-22.8)` | **`-0.01281 ± 0.00077 (-16.65)`** | **`-0.01408 ± 0.00075 (-18.79)`** |
+| **`sf_kl_T1_lr0.85x` vs. fused `fp32C_fastqr10`** | `-0.1660 (-35.4)` | `-0.0303 (-28.9)` | **`-0.01622 ± 0.00077 (-21.03)`** | **`-0.01805 ± 0.00075 (-23.97)`** |
+| **`sf_kl_T1_lr0.85x` vs. `sf_kl_T1` (`1.0×` LR)** | `-0.0048 (-5.2)` | `-0.0072 (-9.0)` | **`-0.00462 ± 0.00072 (-6.39)`** | **`-0.00518 ± 0.00068 (-7.60)`** |
+| **`sf_kl_T1_lr0.85x` vs. `sf_sand_T1` (`1.0×` LR)** | `-0.0298 (-20.1)` | `-0.0050 (-6.1)` | **`-0.00290 ± 0.00075 (-3.89)`** | **`-0.00365 ± 0.00072 (-5.10)`** |
+| **`sf_sand_T1` vs. `unfused_fastqr10`** | `-0.0828 (-35.7)` | `-0.0185 (-16.1)` | **`-0.00743 ± 0.00077 (-9.61)`** | **`-0.00862 ± 0.00077 (-11.17)`** |
+| `sf_sand_T1` vs. `sf_kl_T1` (`1.0×` LR) | `+0.0251 (+17.9)` | `-0.0022 (-2.6)` | **`-0.00171 ± 0.00072 (-2.39)`** | **`-0.00153 ± 0.00069 (-2.21)`** |
+| **`sf_sand_T2` vs. `unfused_fastqr10`** | `-0.0785 (-36.5)` | `-0.0169 (-15.1)` | **`-0.00560 ± 0.00078 (-7.16)`** | **`-0.00709 ± 0.00078 (-9.05)`** |
+| `sf_sand_T2` vs. `sf_kl_T1` (`1.0×` LR) | `+0.0294 (+16.1)` | `-0.0007 (-0.8)` | **`+0.00012 ± 0.00072 (+0.17)`** | **`+0.00001 ± 0.00068 (+0.01)`** |
+| **`sf_kl_T2` vs. `unfused_fastqr10`** | `-0.0973 (-32.8)` | `-0.0156 (-13.2)` | **`-0.00498 ± 0.00082 (-6.07)`** | **`-0.00617 ± 0.00082 (-7.51)`** |
+| **`sf_kl_T2` vs. `sf_kl_T1`** | `+0.0106 (+5.9)` | `+0.0006 (+0.8)` | **`+0.00074 ± 0.00073 (+1.01)`** | `+0.00092 ± 0.00067 (+1.37)` |
+| **`sf_kl_T2` vs. `sf_kl_T5`** | `-0.0284 (-6.8)` | `-0.0078 (-9.8)` | **`-0.00709 ± 0.00073 (-9.76)`** | **`-0.00712 ± 0.00069 (-10.26)`** |
+| `sf_kl_T1_r8` vs. `sf_kl_T1` (`r=d/4`) | `+0.0152 (+12.2)` | `+0.0122 (+15.3)` | `+0.01135 ± 0.00072 (+15.82)` | `+0.01148 ± 0.00067 (+17.16)` |
+| `sf_kl_T1_r8` vs. fused `fp32C_fastqr10` | `-0.1461 (-30.6)` | `-0.0109 (-10.4)` | `-0.00025 ± 0.00077 (-0.33)` | `-0.00140 ± 0.00075 (-1.87)` |
+
+**Decisive Takeaways:**
+1. **RMS calibration unlocked a massive jump — `spikeflat_kl_shampoo_T1_lr0.85x` hit `3.6460` (`FQ 3.6830`) at `356 MB` (`0.66×` AdamW, zero `V`, zero $d\times d$):** Matching SOAP's native RMS (`0.85×` LR) gained a huge **`-0.00462` (`z = -6.39`)** over `1.0×` LR `T = 1` (proving `1.0×` LR was slightly *too hot* when `T = 1` sharpens curvature alignment!), smashing full two-sided unfused SOAP by **`-0.01034` (`z = -12.86`; `FQ -0.01227`)** and fused `fp32C_fastqr10` by **`-0.01622` (`z = -21.03`)**. Crucially, `sf_sand_T1` (`3.6489`, `-0.0017` over `sf_kl_T1` at `1.0×` LR) has NOT even been tested at matched `0.85×` LR yet!
+2. **`T = 2` captures `91%` of `T = 1` at `18.3–18.8 ms` compiled opt time:** `sf_kl_T2` (`3.6513`, `18.30 ms`) jumped `-0.0071` over `T = 5` and landed within `+0.00074` (`z = +1.01`, indistinguishable) of `T = 1`; `sf_sand_T2` (`3.6507`, `18.81 ms`) tied zero-`V` `T = 1` (`+0.00012, z = +0.17`) while beating `unfused_fastqr10` by **`-0.00560` (`z = -7.16`)**.
+3. **Rank floor identified (`r = d/8` vs. `r = d/4`):** `sf_kl_T1_r8` (`273 MB` = `0.51×` AdamW) still edged fused `fp32C_fastqr10` (`3.6620` vs `3.6622`) at `6×` less state, but gave up `+0.0114` vs. `r = d/4` (`3.6506`) — proving `r = 192–256` (`d/4`) carries real curvature beyond `d/8` on 109M and motivating an explicit rank-scaling test when moving to wider `d = 1536`.
+4. **Immediate next gate (`10k × 2 seeds = 8` runs, all 8 GPUs free):** Run the clean `2 × 2` factorial `{zero-V, adam_sandwich} × {T = 1, T = 2}` at matched `0.85×` LR (`sf_kl_T1_lr0.85x`, `sf_sand_T1_lr0.85x`, `sf_kl_T2_lr0.85x`, `sf_sand_T2_lr0.85x`) for `10,000` calls on `seeds 206 & 207` directly against §8.16's `3.4083–3.4086` SOAP champions.
+
+---
+
+### 8.20 4-Arm × 2-Seed `10k` Spike-and-Flat KL-Shampoo Confirmation & Step-Geometry Diagnostic (2026-12-03, Seeds 206 & 207)
+
+First ran a 60-step real OpenWebText step-geometry diagnostic (`calls 1..60`, `rms_cap` disabled at `100.0`) explaining *why* `SpikeFlatKL` outperforms SOAP and why tuning `lr` directly (`0.001275` vs. SOAP's `0.0015`) unlocked such a large gain:
+- **Spectral whitening vs. SOAP (`blocks.5`, Step 60):** `unfused_fastqr10` SOAP has `2–2.6×` smaller RMS (`0.046–0.066`) yet `1.2–1.5×` *larger* spectral norm $\|U\|_2$ (`19.3–40.4`) because its updates collapse to **stable rank `3.5–5.3`**. By contrast, `spikeflat_kl_T1` produces a *smaller* spectral norm $\|U\|_2$ on every layer (`16.2–28.1`) with **`8–12×` higher stable rank (`34.8–63.7`)** — a Muon-like multi-direction update (`sf_adam_sandwich_T1` sits cleanly between at `srank 18.3–34.8`, $\|U\|_2 = 26.9–38.2`).
+- **`rms_cap = 1.0` necessity (`2,832` matrix steps):** `sf_adam_sandwich_T1` stayed strictly `< 1.0` (`max = 0.8894`, `0` hits at `β₁ = β₂ = 0.95`), whereas zero-`V` `spikeflat_kl_T1` hit `max = 3.1085` (`36 / 2,832 = 1.27%` cold-start outlier hits); keeping configurable `rms_cap = 1.0` (~`0.1 ms` fused) is cheap defense-in-depth for both (especially when `β₂ > β₁`).
+
+Confirmed the full `2 × 2` factorial (`{zero-V, adam_sandwich} × {T = 1, T = 2}`, `lr = 0.001275`, `r = d/4` cap `256`, `rms_cap = 1.0`, compiled stacked refresh) across **`10,000` calls × `2` seeds (`206 & 207`, `n = 2,048` pooled validation docs)** in `confirm10k_spikeflat/`, directly paired doc-for-doc against all 8 SOAP arms from §8.13 and §8.16 (`24` total full 10k runs). Every single one of the 8 new runs verified bit-identical per-seed startup hashes (`s206: e1e1e3ec9e / e99a8608b4 / 10.937245`; `s207: 5ecfe458f5 / 52a467cccb / 10.941908`), **`0` Dynamo graph breaks**, and **`0 / 0` fallbacks** across all **80,000** combined steps.
+
+**All 12 Arms × 2 Seeds (`24` Full 10k Runs, Sorted by Pooled `CE@10k`):**
+
+| Wave | Arm | `s206 @10k` | `s207 @10k` | **Pooled `@10k`** | **Pooled `FQ (7.5k–10k)`** | State MB (`Peak GiB`) | Unloaded `opt` ms (`step` ms) | `fb` (`s206/s207`) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| **§8.20** | **`sf_kl_adam_sandwich_T1_lr0.85x`** | `3.4015` | `3.4024` | **`3.4019`** | **`3.4253`** | **`491`** (`7.92`) | `27.0` (`~316`) | `0 / 0` |
+| **§8.20** | **`sf_kl_shampoo_T1_lr0.85x`** *(0 `V`, 0 $d{\times}d$)* | **`3.4010`** | `3.4029` | **`3.4020`** | **`3.4253`** | **`356`** (`7.79`) | `~26.5` (`~315`) | `0 / 0` |
+| **§8.20** | **`sf_kl_adam_sandwich_T2_lr0.85x`** *(0 `V`-trans)* | `3.4019` | `3.4025` | **`3.4022`** | **`3.4254`** | **`491`** (`7.92`) | **`21.46`** (`310.2`) | `0 / 0` |
+| **§8.20** | **`sf_kl_shampoo_T2_lr0.85x`** *(0 `V`, 0 $d{\times}d$)* | `3.4035` | **`3.4018`** | **`3.4027`** | **`3.4260`** | **`356`** (`7.79`) | **`21.67`** (`311.7`) | `0 / 0` |
+| §8.16 | `unfused_subspace_L_r192` | `3.4071` | `3.4095` | `3.4083` | `3.4323` | `807` (`8.23`) | `24.69` | `0 / 0` |
+| §8.16 | `unfused_fastqr10_vtrans` | `3.4055` | `3.4112` | `3.4084` | `3.4324` | `1,202` (`8.74`) | `26.36` | `0 / 0` |
+| §8.16 | `subspace_L_r192_core_res` *(fused)* | `3.4064` | `3.4106` | `3.4085` | `3.4326` | `599` (`7.64`) | `23.94` | `0 / 0` |
+| §8.16 | `split_qkv_one_sided_fastqr10` | `3.4071` | `3.4102` | `3.4086` | `3.4328` | `675` (`7.88`) | `16.86` | `0 / 0` |
+| §8.13 | `fp32C_fastqr10_vtrans` *(fused)* | `3.4100` | `3.4139` | `3.4119` | `3.4363` | `1,647` (`8.82`) | `33.43` (`329.2`) | `3 / 3` |
+| §8.13 | `fp32_eager_qr10_overlap` *(fused)* | `3.4103` | `3.4141` | `3.4122` | `3.4365` | `2,376` (`9.39`) | `106.53` (`393.3`) | `0 / 0` |
+| §8.13 | `fp32C_proc10_qr50_sV` *(fused)* | `3.4133` | `3.4161` | `3.4147` | `3.4392` | `1,647` (`8.94`) | `18.72` (`314.4`) | `19 / 25` |
+| §8.13 | `fp32C_proc10_qr200_ns50_sV` *(fused)* | `3.4180` | `3.4227` | `3.4203` | `3.4448` | `1,647` (`8.94`) | `16.18` (`312.4`) | `17 / 30` |
+
+**Pooled 2-Seed Paired Per-Document Contrasts (`n = 2,048` docs; negative = A better):**
+
+| Contrast (A vs. B) | `s206 @10k` (`z`) | `s207 @10k` (`z`) | **Pooled `@10k ± SE` (`z`)** | **Pooled `FQ ± SE` (`z`)** |
+|---|---:|---:|---:|---:|
+| **`sf_sand_T1` vs. `unfused_fastqr10`** | `-0.00396 (-5.31)` | `-0.00888 (-11.71)` | **`-0.00642 ± 0.00053 (-12.02)`** | **`-0.00710 ± 0.00051 (-13.81)`** |
+| **`sf_kl_T1` vs. `unfused_fastqr10`** | `-0.00444 (-5.83)` | `-0.00833 (-11.07)` | **`-0.00639 ± 0.00054 (-11.89)`** | **`-0.00711 ± 0.00052 (-13.78)`** |
+| **`sf_sand_T2` vs. `unfused_fastqr10`** | `-0.00355 (-4.72)` | `-0.00877 (-12.09)` | **`-0.00616 ± 0.00053 (-11.72)`** | **`-0.00692 ± 0.00050 (-13.72)`** |
+| **`sf_kl_T2` vs. `unfused_fastqr10`** | `-0.00201 (-2.64)` | `-0.00939 (-12.81)` | **`-0.00570 ± 0.00053 (-10.66)`** | **`-0.00639 ± 0.00051 (-12.48)`** |
+| **`sf_sand_T2` vs. `split_qkv_one_sided`** | `-0.00511 (-7.00)` | `-0.00778 (-11.07)` | **`-0.00644 ± 0.00051 (-12.70)`** | **`-0.00736 ± 0.00049 (-15.12)`** |
+| **`sf_kl_T2` vs. `split_qkv_one_sided`** | `-0.00357 (-4.71)` | `-0.00840 (-10.89)` | **`-0.00598 ± 0.00054 (-11.02)`** | **`-0.00683 ± 0.00052 (-13.24)`** |
+| **`sf_sand_T1` vs. `fp32_eager_qr10_overlap`** | `-0.00879 (-12.56)` | `-0.01179 (-15.18)` | **`-0.01029 ± 0.00052 (-19.65)`** | **`-0.01123 ± 0.00051 (-21.94)`** |
+| **`sf_kl_T1` vs. `fp32_eager_qr10_overlap`** | `-0.00928 (-12.58)` | `-0.01124 (-14.90)` | **`-0.01026 ± 0.00053 (-19.44)`** | **`-0.01124 ± 0.00051 (-21.92)`** |
+| **`sf_sand_T2` vs. `fp32_eager_qr10_overlap`** | `-0.00839 (-11.76)` | `-0.01168 (-15.07)` | **`-0.01003 ± 0.00053 (-19.01)`** | **`-0.01105 ± 0.00051 (-21.71)`** |
+| **`sf_kl_T2` vs. `fp32_eager_qr10_overlap`** | `-0.00685 (-9.29)` | `-0.01230 (-16.16)` | **`-0.00957 ± 0.00053 (-17.96)`** | **`-0.01053 ± 0.00051 (-20.59)`** |
+| `sf_kl_T1` vs. `sf_sand_T1` *(internal)* | `-0.00049 (-0.67)` | `+0.00055 (+0.78)` | **`+0.00003 ± 0.00051 (+0.06)`** | **`-0.00001 ± 0.00049 (-0.02)`** |
+| `sf_sand_T1` vs. `sf_sand_T2` *(internal)* | `-0.00040 (-0.61)` | `-0.00011 (-0.17)` | **`-0.00026 ± 0.00047 (-0.54)`** | **`-0.00018 ± 0.00046 (-0.39)`** |
+| `sf_kl_T1` vs. `sf_kl_T2` *(internal)* | `-0.00243 (-3.41)` | `+0.00106 (+1.49)` | **`-0.00069 ± 0.00051 (-1.36)`** | **`-0.00072 ± 0.00049 (-1.48)`** |
+| `sf_sand_T2` vs. `sf_kl_T2` *(internal)* | `-0.00154 (-2.15)` | `+0.00062 (+0.84)` | **`-0.00046 ± 0.00052 (-0.89)`** | **`-0.00053 ± 0.00049 (-1.08)`** |
+
+**Pooled 2-Seed Long-Horizon Trajectory (`ΔCE(Arm - unfused_fastqr10_vtrans)`):**
+- `sf_kl_T1`: `@500 -0.0851 → @2k -0.0279 → @5k -0.0143 → @7.5k -0.0083 → @9k -0.0070 → @9.5k -0.0067 → @10k -0.0064`
+- `sf_sand_T1`: `@500 -0.0511 → @2k -0.0283 → @5k -0.0140 → @7.5k -0.0085 → @9k -0.0069 → @9.5k -0.0065 → @10k -0.0064`
+- `sf_sand_T2`: `@500 -0.0477 → @2k -0.0284 → @5k -0.0141 → @7.5k -0.0086 → @9k -0.0068 → @9.5k -0.0062 → @10k -0.0062`
+- `sf_kl_T2`: `@500 -0.0726 → @2k -0.0246 → @5k -0.0131 → @7.5k -0.0079 → @9k -0.0063 → @9.5k -0.0057 → @10k -0.0057`
+
+**Final 10k Multi-Seed Verdict:**
+1. **Permanent, massive 10k victory across all 3 axes (Quality, Memory, and Speed):** Every one of the 4 Spike-and-Flat KL-Shampoo arms decisively crushed every SOAP variant ever tested across both seeds (`-0.0057` to `-0.0064` CE, `z = -10.7` to `-12.0` vs. our best unfused/subspace SOAP champions; **`-0.0096` to `-0.0103` CE, `z = -18.0` to `-19.7`**, `FQ -0.0105` to `-0.0112`, `z = -20.6` to `-21.9` vs. full-FP32 eager `ResearchSOAP(overlap)`), with the lead completely stabilizing across `@9k → @9.5k → @10k`!
+2. **All 4 arms in the `2 × 2` factorial collapsed into a `0.0007` CE dead heat (`|z| ≤ 1.48`), making `T = 2` the undisputed practical winner:**
+   - **Flagship Ultra-Lean (`SpikeFlatKLShampoo`, `T = 2`, zero `V`):** **`3.4027`** (`FQ 3.4260`), **`356 MB` = `0.66×` FP32 AdamW** (`6.7×` smaller than FP32 SOAP, `18.0 GB = 0.36×` AdamW at 7B, `152 GB = 0.30×` AdamW at 70B), **`21.67 ms` unloaded opt (`311.7 ms/step`, `4.9×` faster opt than FP32 eager SOAP)**, ZERO `V`, ZERO $d\times d$, ZERO transport, `0/0` fallbacks.
+   - **Flagship Sandwich (`SpikeFlatKLShampoo + Adam V^{-1/4} Sandwich`, `T = 2`):** **`3.4022`** (`FQ 3.4254` — statistically identical to both `T = 1` arms, `|z| ≤ 0.54`, with ultra-tight `0.0006` seed spread `3.4019 / 3.4025`), **`491 MB` = `0.91×` FP32 AdamW** (`4.8×` smaller than FP32 SOAP, `30.1 GB = 0.60×` AdamW at 7B), **`21.46 ms` unloaded opt (`310.2 ms/step`, `5.0×` faster opt than FP32 eager SOAP)**, ZERO `V` transport, naturally bounded `RMS < 0.89`.
+3. **Next frontier:** (a) Package `SpikeFlatKLShampoo` cleanly into `/workspace/TurboSOAP` (with `adam_sandwich: bool`, `refresh_freq: int = 2`, `rank_frac`, `rank_cap`, `rms_cap`, versioned `state_dict`/`load_state_dict`, safe `grad is None` skipping, and CPU+GPU test suite — leaving `bf16_soap.py` untouched); and (b) test **width scaling (`d = 1536, ff = 4096`, ~350M, testing constant `r = 256` vs. proportional `r = d/4`)** and **`β₂ = 0.99` / longer-horizon** behavior!
+
+
+
+
+
+
+
+
 
 
 

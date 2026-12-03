@@ -48,6 +48,13 @@ try:
 except ImportError:
     HAS_PROCRUSTES_SOAP = False
 
+try:
+    from spikeflat_kl import SpikeFlatKLShampoo
+
+    HAS_SPIKEFLAT_KL = True
+except ImportError:
+    HAS_SPIKEFLAT_KL = False
+
 
 class SyntheticSequenceDataset(Dataset):
     """Learnable arithmetic token sequences for offline integration tests."""
@@ -591,6 +598,31 @@ def build_optimizer(model: nn.Module, args: argparse.Namespace, device: torch.de
             compute_dtype=state_dt,
             use_cudagraphs=args.procrustes_cudagraphs,
             compile_kernels=args.procrustes_compile,
+        )
+    if args.optimizer == "spikeflat_kl":
+        if not HAS_SPIKEFLAT_KL:
+            raise RuntimeError("SpikeFlatKLShampoo is not available in this repository")
+        dtype_map = {"float32": torch.float32, "bfloat16": torch.bfloat16}
+        state_dt = dtype_map[args.spikeflat_state_dtype]
+        rms_cap = args.spikeflat_rms_cap if args.spikeflat_rms_cap > 0.0 else None
+        return SpikeFlatKLShampoo(
+            _procrustes_soap_groups(model, args),
+            lr=args.learning_rate,
+            betas=(args.beta1, args.beta2),
+            shampoo_beta=args.soap_shampoo_beta,
+            eps=args.eps,
+            weight_decay=args.weight_decay,
+            refresh_freq=args.spikeflat_refresh_freq,
+            warmup_refresh_steps=args.spikeflat_warmup_refresh_steps,
+            rank_frac=args.spikeflat_rank_frac,
+            rank_cap=args.spikeflat_rank_cap,
+            oversample=args.spikeflat_oversample,
+            eps_rel=args.spikeflat_eps_rel,
+            rms_cap=rms_cap,
+            adam_sandwich=args.spikeflat_adam_sandwich,
+            split_fused=args.spikeflat_split_fused,
+            state_dtype=state_dt,
+            compile_kernels=args.spikeflat_compile,
         )
     raise ValueError(f"unknown optimizer {args.optimizer!r}")
 
@@ -1326,6 +1358,14 @@ def optimizer_diagnostics(optimizer) -> dict[str, Any]:
             "qr_fallbacks": int(getattr(optimizer, "qr_fallbacks", 0)),
             "state_bytes": int(optimizer.state_bytes()) if hasattr(optimizer, "state_bytes") else state_bytes,
         }
+    if getattr(optimizer, "_is_spikeflat_kl", False):
+        diagnostics["spikeflat_kl"] = {
+            "refresh_events": len(getattr(optimizer, "refresh_log", [])),
+            "refresh_fallbacks": int(getattr(optimizer, "refresh_fallbacks", 0)),
+            "adam_sandwich": bool(getattr(optimizer, "adam_sandwich", False)),
+            "split_fused": str(getattr(optimizer, "split_fused", "none")),
+            "state_bytes": int(optimizer.state_bytes()) if hasattr(optimizer, "state_bytes") else state_bytes,
+        }
     return diagnostics
 
 
@@ -1548,7 +1588,7 @@ def _move_optimizer_value_exact(value: Any, device: torch.device) -> Any:
 
 def _load_optimizer_state_exact(optimizer, saved: dict[str, Any]) -> None:
     """Load optimizer state without casting BF16 caches to parameter dtype."""
-    if getattr(optimizer, "_is_stacked_soap", False):
+    if getattr(optimizer, "_is_stacked_soap", False) or getattr(optimizer, "_is_spikeflat_kl", False):
         optimizer.load_state_dict(saved)
         return
     optimizer.load_state_dict(saved)
@@ -1958,6 +1998,8 @@ def build_parser() -> argparse.ArgumentParser:
         choices.append("soap")
     if HAS_PROCRUSTES_SOAP:
         choices.append("procrustes_soap")
+    if HAS_SPIKEFLAT_KL:
+        choices.append("spikeflat_kl")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, help="JSON object of argument defaults")
     parser.add_argument("--optimizer", choices=choices, default=default_optimizer)
@@ -2165,6 +2207,22 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--procrustes-state-dtype", choices=("float32", "bfloat16"), default="bfloat16")
     parser.add_argument("--procrustes-cudagraphs", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--procrustes-compile", action=argparse.BooleanOptionalAction, default=True)
+
+    parser.add_argument("--spikeflat-refresh-freq", type=int, default=2)
+    parser.add_argument("--spikeflat-warmup-refresh-steps", type=int, default=15)
+    parser.add_argument("--spikeflat-rank-frac", type=float, default=0.25)
+    parser.add_argument("--spikeflat-rank-cap", type=int, default=256)
+    parser.add_argument("--spikeflat-oversample", type=int, default=32)
+    parser.add_argument("--spikeflat-eps-rel", type=float, default=1e-3)
+    parser.add_argument("--spikeflat-rms-cap", type=float, default=1.0)
+    parser.add_argument("--spikeflat-adam-sandwich", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument(
+        "--spikeflat-split-fused",
+        choices=("none", "qkv_only", "unfused"),
+        default="unfused",
+    )
+    parser.add_argument("--spikeflat-state-dtype", choices=("float32", "bfloat16"), default="bfloat16")
+    parser.add_argument("--spikeflat-compile", action=argparse.BooleanOptionalAction, default=True)
     return parser
 
 
