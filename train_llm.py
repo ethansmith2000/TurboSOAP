@@ -2216,7 +2216,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--spikeflat-oversample", type=int, default=32)
     parser.add_argument("--spikeflat-eps-rel", type=float, default=1e-3)
     parser.add_argument("--spikeflat-rms-cap", type=float, default=1.0)
-    parser.add_argument("--spikeflat-adam-sandwich", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--spikeflat-adam-sandwich", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument(
         "--spikeflat-split-fused",
         choices=("none", "qkv_only", "unfused"),

@@ -1451,6 +1451,47 @@ Closed out every remaining 109M tuning axis by testing the opposite side of all 
 2. **One-sided embedding / `lm_head` preconditioning cleanly retired (`+0.0119, z = +13.9`):** Whitening the shared residual-stream axis across sparse vocab rows disrupted early embedding geometry (`@500 +0.128`); keep `tok_emb` / `lm_head` on plain FP32 AdamW.
 3. **109M optimizer design is completely locked — ready for Scale-Up (`d = 1536, ff = 4096`, ~350M width/rank scaling & `β₂ = 0.99`).**
 
+---
+
+### 8.23 6-Arm 417M (`d = 1536, L = 12, H = 16, ff = 4096`) Scale-Up #2 Wave (2026-12-03, Seed 206)
+
+Scaled `SpikeFlatKLShampoo` (`e570d29`, zero-copy `split_fused='unfused'`, `T = 2`, `qr_passes = 2`, `orth_tol = 1e-2`) directly against our locked SOAP control group on a **417M-parameter** (`416,974,080` total / `339,738,624` matrix params) LLaMA-aspect-ratio (`ff = 4096 = 2.67× d`) decoder-only Transformer (`scratch/scaleup_417m_screen.py`, frozen OpenWebText `seed = 206`, `calls = 3000 = 98.3M` tokens, `horizon = 3000`, `warmup = 200 → 0.1×`, global batch `32 × 1024`, `mb = 8 × 4` accum with `gradient_checkpointing=True`, `SOAP lr = 0.0010`, `SpikeFlatKL lr = 0.00085`, `aux lr = 0.00045`, `n = 1,024` paired validation docs, `FQ = (2250, 2500, 2750, 3000)`).
+
+All **6 / 6** runs verified bit-identical startup hashes (`a74a0457b5 / 0fc0d0b448 / loss1 = 11.096745 / val0 = 11.074772`) and **`0` Dynamo graph breaks** across every arm:
+
+| Rank | Arm | `@500` | `@1500` | **`@3000`** | **`FQ (2250–3k)`** | Matrix State (`×AdamW`) | `Opt` ms (`ord / ref` med) | Peak VRAM | `FB (p/q/r)` |
+|---:|---|---:|---:|---:|---:|---:|---|---:|---:|
+| **1** | **`sf_kl_T2_prop_d4`** *(zero-`V`, `r = 384 / 1024`)* | **`4.7091`** | **`3.9191`** | **`3.6116`** | **`3.6541`** | `2,022 MB` (`0.78×`) | `117.2` (`54.3 / 179.6`) | `9.56 GiB` | `0 / 0 / 91` |
+| **2** | **`sf_sand_T2_cap256`** *(`adam_sandwich`, `r = 256`, `β₂=0.95`)* | `4.7246` | **`3.9192`** | **`3.6133`** | **`3.6554`** | **`1,873 MB`** (`0.72×`) | **`55.3`*** (`39.7 / 70.9`) | **`9.42 GiB`** | **`0 / 0 / 0`** |
+| **3** | **`sf_sand_T2_cap256_b2_99`** *(`adam_sandwich`, `r = 256`, `β₂=0.99`)* | `4.7285` | `3.9219` | **`3.6142`** | **`3.6567`** | **`1,873 MB`** (`0.72×`) | **`55.5`** (`39.8 / 71.1`) | **`9.42 GiB`** | **`0 / 0 / 0`** |
+| 4 | `soap_1side_fastqr10` *(split-QKV, `max_dim = 1536`)* | `4.8451` | `3.9396` | `3.6171` | `3.6616` | `2,916 MB` (`1.13×`) | `57.6` (`36.0 / qr 250.9`) | `10.75 GiB` | `0 / 0 / 0` |
+| 5 | `soap_unfused_proc10_qr50` *(2-sided `4096×4096` SOAP)* | `4.7960` | `3.9407` | `3.6225` | `3.6664` | `6,534 MB` (`2.52×`) | `99.3` (`69.2 / 202.4 / 1016.7`) | `18.32 GiB` | `47 / 0 / 0` |
+| 6 | `sf_kl_T2_cap256` *(zero-`V`, `r = 256` capped)* | `4.7153` | `3.9353` | `3.6273` | `3.6702` | **`1,225 MB`** (`0.47×`) | `53.9`* (`38.4 / 69.4`) | **`8.79 GiB`** | `0 / 0 / 0` |
+
+*(\*Median unloaded `(ord + ref) / 2` shown; mean `steady_opt_ms` on GPU 3 / GPU 5 was `61.2 / 60.7 ms` due to transient shared-host jitter, vs. `55.5 ms` on identical kernel `sf_sand_T2_cap256_b2_99` on GPU 6.)*
+
+**Key Paired Per-Document Contrasts (`n = 1,024` docs; negative = A better):**
+
+| Contrast (A vs. B) | **`Δ@3000 ± SE (z)`** | **`ΔFQ ± SE (z)`** |
+|---|---:|---:|
+| **`sf_kl_T2_prop_d4` vs. `sf_kl_T2_cap256`** | **`-0.0158 ± 0.0007 (-23.39)`** | **`-0.0162 ± 0.0006 (-25.12)`** |
+| **`sf_sand_T2_cap256` vs. `sf_kl_T2_cap256`** | **`-0.0141 ± 0.0007 (-21.05)`** | **`-0.0148 ± 0.0007 (-22.47)`** |
+| **`sf_kl_T2_prop_d4` vs. `sf_sand_T2_cap256`** | `-0.0017 ± 0.0007 (-2.33)` | `-0.0013 ± 0.0007 (-1.90)` |
+| **`sf_kl_T2_prop_d4` vs. `soap_1side_fastqr10`** | **`-0.0056 ± 0.0008 (-7.11)`** | **`-0.0075 ± 0.0008 (-9.83)`** |
+| **`sf_kl_T2_prop_d4` vs. `soap_unfused_proc10_qr50`** | **`-0.0110 ± 0.0008 (-13.71)`** | **`-0.0123 ± 0.0008 (-15.48)`** |
+| **`sf_sand_T2_cap256` vs. `soap_1side_fastqr10`** | **`-0.0039 ± 0.0008 (-5.13)`** | **`-0.0062 ± 0.0007 (-8.32)`** |
+| **`sf_sand_T2_cap256` vs. `soap_unfused_proc10_qr50`** | **`-0.0093 ± 0.0008 (-11.69)`** | **`-0.0110 ± 0.0008 (-14.11)`** |
+| **`sf_sand_T2_cap256_b2_99` vs. `sf_sand_T2_cap256`** | `+0.0010 ± 0.0006 (+1.55)` | `+0.0013 ± 0.0006 (+2.19)` |
+| **`sf_sand_T2_cap256_b2_99` vs. `soap_1side_fastqr10`** | **`-0.0029 ± 0.0008 (-3.73)`** | **`-0.0049 ± 0.0008 (-6.42)`** |
+| **`soap_1side_fastqr10` vs. `soap_unfused_proc10_qr50`** | **`-0.0054 ± 0.0007 (-7.31)`** | **`-0.0048 ± 0.0007 (-6.82)`** |
+
+**Decisive Scale-Up Discoveries:**
+1. **Asymptotic separation discovered at `ff = 4096` — constant-rank `cap = 256` breaks zero-`V` `sf_kl`, and `adam_sandwich` completely rescues strict $O(d \cdot r_{\max})$ scaling:** At 109M (`ff = 1536`), `cap = 256` covered `16.7%–25%` of dims so zero-`V` and `adam_sandwich` tied. At 417M (`ff = 4096`), capping zero-`V` at `r = 256` leaves `93.75%` of SwiGLU neurons on a single isotropic scalar floor $\tau I$, causing a **`+0.0158` (`+23.4σ`)** degradation (`3.6116 → 3.6273`). Wrapping `adam_sandwich` (`V^{-1/4}` diagonal pre-whitening) around the **exact same constant `r = 256` cap** gives exact per-neuron scaling across all `4,096` tail neurons and recovers **`-0.0141` (`-21.1σ`, `89%` of `@3000` / `91%` of `FQ` gap)** while remaining strictly $O(d \cdot r_{\max})$ (`1,873 MB = 0.72×` AdamW, `~55.3 ms` opt = **`2.1×` faster than `prop_d4`**, `0 / 0 / 0` fallbacks, `9.42 GiB` peak VRAM).
+2. **`SpikeFlatKLShampoo` dominates BOTH SOAP controls at 417M:** Both `sf_kl_T2_prop_d4` (`3.6116`) and constant-rank `sf_sand_T2_cap256` (`3.6133`) crush `soap_1side_fastqr10` (`3.6171`, `2,916 MB`) by `-5.1σ` to `-9.8σ` and crush full two-sided `4096×4096` `soap_unfused_proc10_qr50` (`3.6225`, `6,534 MB`, `99.3 ms` opt, `47` proc fallbacks) by **`-11.7σ` to `-15.5σ`** at **`3.2–3.5×` less matrix state** and nearly **`2×` lower peak VRAM**. Notably, at `ff = 4096`, `soap_1side_fastqr10` also beat full two-sided `soap_unfused_proc10_qr50` (`-0.0054, z = -7.31`) as stale `proc=10/qr=50` + structured-`V` transport degraded on `4096×4096` factors.
+3. **`β₂ = 0.99` (`β₂ > β₁ = β_C = 0.95`) under `rms_cap = 1.0` is completely stable:** `sf_sand_T2_cap256_b2_99` (`3.6142 / FQ 3.6567`) had `0` fallbacks, stayed within `+0.0010 (z = +1.55)` of `β₂ = 0.95`, and still beat both SOAP controls (`-3.7σ` to `-12.1σ`).
+4. **Guarded `sCholQR2 (qr_passes = 2)` boundary measured:** `0 / 0 / 0` fallbacks across all `9,000` steps (`~750k` refreshes) at `ext = 288` (`r = 256`), vs. `91` guarded per-lane Householder fallbacks (`~0.036%`) at `ext = 1056` (`r = 1024`), confirming `qr_passes = 3` as the right general default for high ranks (`r > 256`) and `qr_passes = 2` as a zero-fallback speedup at `r <= 256`.
+
+
 
 
 

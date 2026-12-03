@@ -344,8 +344,7 @@ def test_train_llm_spikeflat_kl_end_to_end_and_exact_resume(tmp_path, adam_sandw
             '--checkpoint', str(ckpt),
             '--checkpoint-every', '3',
         ]
-        if adam_sandwich:
-            argv.append('--spikeflat-adam-sandwich')
+        argv.append('--spikeflat-adam-sandwich' if adam_sandwich else '--no-spikeflat-adam-sandwich')
         return build_parser().parse_args(argv)
 
     ctrl_ckpt = tmp_path / 'ctrl.pt'
@@ -489,4 +488,7 @@ def test_qr_passes_2_matches_qr_passes_3_and_rejects_mismatch():
     saved = copy.deepcopy(o2.state_dict())
     with pytest.raises(ValueError, match='qr_passes'):
         o3.load_state_dict(saved)
+    assert o2.adam_sandwich is True
+    from train_llm import build_parser
+    assert build_parser().parse_args([]).spikeflat_adam_sandwich is True
 

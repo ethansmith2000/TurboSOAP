@@ -8,14 +8,17 @@ Sibling module to ``procrustes_soap.py`` and ``bf16_soap.py`` (neither modified)
     FP32 linear-EMA sketch ``Y_L <- b Y_L + (1-b) (1/n) (G P_R)((G P_R)^T Q_L)`` plus exact
     scalar trace EMA ``tr_L = EMA(||G P_R||_F^2 / n)``, and ``tau_L = (sigma_perp^2 + eps)^{-1/2}``
     provides exact trace-calibrated Ledoit-Wolf spectral shrinkage across the ``(d - r)`` tail.
-  - Two 10k multi-seed confirmed modes:
-      * ``adam_sandwich=False`` (default ultra-lean, ``0.66x`` FP32 AdamW state at 109M,
-        ``0.36x`` at 7B, ``0.30x`` at 70B): zero ``V`` buffer, pure Woodbury ``P_L M P_R``.
-      * ``adam_sandwich=True`` (``0.91x`` FP32 AdamW state at 109M, ``0.60x`` at 7B):
-        unconditionally SPD Adam-first ``V^{-1/4}`` sandwich
+  - Two 10k multi-seed + 417M scale-up confirmed modes:
+      * ``adam_sandwich=True`` (default, strict ``O(d * r_max)`` scale-safe; ``0.91x``
+        FP32 AdamW state at 109M, ``0.72x`` at 417M, ``0.60x`` at 7B): unconditionally SPD
+        Adam-first ``V^{-1/4}`` sandwich
         ``U = v_hat^{-1/4} * (P_L (v_hat^{-1/4} * (M / bc1)) P_R)`` feeding unit-variance
         ``G~ = G / (sqrt(v/bc2) + eps)`` into the coupled Spike-and-Flat KL sketches,
-        still with ZERO ``V`` transport.
+        still with ZERO ``V`` transport. Provides per-neuron diagonal scaling across the
+        ``(d - r)`` tail so constant ``rank_cap=256`` scales cleanly to wide MLPs (``ff>=4096``).
+      * ``adam_sandwich=False`` (ultra-lean zero-``V`` mode, ``0.66x`` FP32 AdamW state at
+        109M, ``0.47x`` at 417M cap-256 / ``0.78x`` at proportional ``r=d/4``): zero ``V``
+        buffer, pure Woodbury ``P_L M P_R``; best paired with proportional ``rank_cap``.
   - Compiled fullgraph ordinary step and compiled fullgraph stacked ``2*b`` ``sCholQR3`` +
     ``trans_Y`` refresh (strict IEEE FP32 inside ``sCholQR3``, single CPU-GPU ``all_ok``
     sync per refresh step, safe lane-masked writes, and exact per-lane Householder QR
@@ -309,10 +312,12 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
             (default ``1e-3``).
         rms_cap: Optional safety ceiling on per-matrix update RMS; set ``None`` or ``<= 0``
             to disable (default ``1.0``).
-        adam_sandwich: If ``True``, wraps an unconditionally SPD Adam-first ``V^{-1/4}``
-            sandwich around the coupled Spike-and-Flat KL operator (``0.91x`` AdamW state,
-            zero ``V`` transport). If ``False`` (default), uses zero-``V`` pure Woodbury
-            KL-Shampoo (``0.66x`` AdamW state).
+        adam_sandwich: If ``True`` (default), wraps an unconditionally SPD Adam-first
+            ``V^{-1/4}`` sandwich around the coupled Spike-and-Flat KL operator (``0.91x``
+            AdamW state at 109M, ``0.72x`` at 417M, zero ``V`` transport; preserves
+            per-neuron scaling across the ``(d - r)`` tail under constant ``rank_cap``).
+            If ``False``, uses ultra-lean zero-``V`` pure Woodbury KL-Shampoo (best paired
+            with proportional ``rank_cap`` on wide MLPs).
         split_fused: Zero-copy logical splitting mode for fused QKV/SwiGLU weights:
             ``'none'`` (default, standard unfused models), ``'qkv_only'``, or ``'unfused'``.
         qr_passes: Number of shifted Cholesky-QR passes inside the guarded refresh
@@ -345,7 +350,7 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
         oversample: int = 32,
         eps_rel: float = 1e-3,
         rms_cap: float | None = 1.0,
-        adam_sandwich: bool = False,
+        adam_sandwich: bool = True,
         split_fused: str = 'none',
         qr_passes: int = 3,
         orth_tol: float = 1e-2,
