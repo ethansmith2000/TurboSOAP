@@ -621,6 +621,7 @@ def build_optimizer(model: nn.Module, args: argparse.Namespace, device: torch.de
             rms_cap=rms_cap,
             adam_sandwich=args.spikeflat_adam_sandwich,
             split_fused=args.spikeflat_split_fused,
+            qr_passes=args.spikeflat_qr_passes,
             state_dtype=state_dt,
             compile_kernels=args.spikeflat_compile,
         )
@@ -2221,6 +2222,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("none", "qkv_only", "unfused"),
         default="unfused",
     )
+    parser.add_argument("--spikeflat-qr-passes", type=int, choices=(2, 3), default=3)
     parser.add_argument("--spikeflat-state-dtype", choices=("float32", "bfloat16"), default="bfloat16")
     parser.add_argument("--spikeflat-compile", action=argparse.BooleanOptionalAction, default=True)
     return parser

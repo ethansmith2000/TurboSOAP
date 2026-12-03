@@ -183,16 +183,17 @@ def _refresh_factor_graphable(
     q_ext: torch.Tensor,
     *,
     state_dtype: torch.dtype,
+    qr_passes: int,
     orth_tol: float,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Graphable sorted guarded sCholQR3 + trans_Y sketch update (zero CPU syncs)."""
+    """Graphable sorted guarded sCholQR(2 or 3) + trans_Y sketch update (zero CPU syncs)."""
     qf = q_ext.float()
     scores = (qf * y_ext).sum(dim=-2)
     order = scores.argsort(dim=-1, descending=True)
     idx = order.unsqueeze(-2).expand_as(y_ext)
     y_ord = y_ext.gather(-1, idx)
     q_ord = qf.gather(-1, idx)
-    u_new, ok, _ = cholqr_shifted_guarded(y_ord, passes=3, orth_tol=orth_tol)
+    u_new, ok, _ = cholqr_shifted_guarded(y_ord, passes=qr_passes, orth_tol=orth_tol)
     t_ext = torch.bmm(q_ord.transpose(-1, -2), u_new)
     y_new = torch.bmm(y_ord, t_ext)
     return u_new.to(state_dtype).contiguous(), y_new.contiguous(), ok
@@ -205,7 +206,7 @@ def _refresh_spikeflat_pair(
     d_r: torch.Tensor, tau_r: torch.Tensor,
     bc2: torch.Tensor, *,
     r_l: int, r_r: int, m_d: int, n_d: int,
-    eps_rel: float, orth_tol: float, state_dtype: torch.dtype, stack_lr: bool,
+    eps_rel: float, qr_passes: int, orth_tol: float, state_dtype: torch.dtype, stack_lr: bool,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compiled fullgraph Spike-and-Flat pair refresh with safe lane-masked writes."""
     mean_l = (tr_l / float(m_d)).clamp_min(1e-24)
@@ -221,17 +222,17 @@ def _refresh_spikeflat_pair(
         y_cat = torch.cat([yl_b, yr_b], dim=0)
         q_cat = torch.cat([ql_ext, qr_ext], dim=0)
         u_cat, y_cat_n, ok_cat = _refresh_factor_graphable(
-            y_cat, q_cat, state_dtype=state_dtype, orth_tol=orth_tol
+            y_cat, q_cat, state_dtype=state_dtype, qr_passes=qr_passes, orth_tol=orth_tol
         )
         ql_n, qr_n = u_cat[:b], u_cat[b:]
         yl_n, yr_n = y_cat_n[:b], y_cat_n[b:]
         ok_l, ok_r = ok_cat[:b], ok_cat[b:]
     else:
         ql_n, yl_n, ok_l = _refresh_factor_graphable(
-            yl_b, ql_ext, state_dtype=state_dtype, orth_tol=orth_tol
+            yl_b, ql_ext, state_dtype=state_dtype, qr_passes=qr_passes, orth_tol=orth_tol
         )
         qr_n, yr_n, ok_r = _refresh_factor_graphable(
-            yr_b, qr_ext, state_dtype=state_dtype, orth_tol=orth_tol
+            yr_b, qr_ext, state_dtype=state_dtype, qr_passes=qr_passes, orth_tol=orth_tol
         )
 
     d_ln, tau_ln = woodbury_params_from_sketch(
@@ -314,8 +315,11 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
             KL-Shampoo (``0.66x`` AdamW state).
         split_fused: Zero-copy logical splitting mode for fused QKV/SwiGLU weights:
             ``'none'`` (default, standard unfused models), ``'qkv_only'``, or ``'unfused'``.
+        qr_passes: Number of shifted Cholesky-QR passes inside the guarded refresh
+            (``2`` or ``3``; default ``3``, ``2`` gives ~15% faster refresh with exact
+            ``orth_tol`` Householder fallback protection).
         orth_tol: Spectral-upper-bound orthogonality tolerance ``||U^T U - I||_inf`` for
-            guarded ``sCholQR3`` before per-lane Householder fallback (default ``1e-2``).
+            guarded ``sCholQR`` before per-lane Householder fallback (default ``1e-2``).
         state_dtype: Storage dtype for ``m``, optional ``v``, and bases ``Q_L, Q_R``
             (default ``torch.bfloat16``; sketches ``Y_L, Y_R`` and Woodbury scalars always
             stay FP32).
@@ -343,6 +347,7 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
         rms_cap: float | None = 1.0,
         adam_sandwich: bool = False,
         split_fused: str = 'none',
+        qr_passes: int = 3,
         orth_tol: float = 1e-2,
         state_dtype: torch.dtype = BF16,
         compile_kernels: bool = True,
@@ -359,6 +364,8 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
             raise ValueError(f'oversample must be >= 0, got {oversample}')
         if split_fused not in ('none', 'qkv_only', 'unfused'):
             raise ValueError(f"split_fused must be 'none', 'qkv_only', or 'unfused', got {split_fused!r}")
+        if qr_passes not in (2, 3):
+            raise ValueError(f'qr_passes must be 2 or 3, got {qr_passes}')
         if state_dtype not in (BF16, FP32):
             raise ValueError(f'state_dtype must be bfloat16 or float32, got {state_dtype}')
 
@@ -438,6 +445,7 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
         self.rms_cap = None if (rms_cap is None or float(rms_cap) <= 0.0) else float(rms_cap)
         self.adam_sandwich = bool(adam_sandwich)
         self.split_fused = str(split_fused)
+        self.qr_passes = int(qr_passes)
         self.orth_tol = float(orth_tol)
         self.state_dtype = state_dtype
         self.compile_kernels = bool(compile_kernels)
@@ -487,7 +495,7 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
         dev = group['params'][0].device.type
         st_dt = group['state_dtype']
         stack_lr = (m_d == n_d) and (ext_l == ext_r)
-        key = (dev, m_d, n_d, r_l, ext_l, r_r, ext_r, self.eps_rel, self.orth_tol, st_dt, stack_lr)
+        key = (dev, m_d, n_d, r_l, ext_l, r_r, ext_r, self.eps_rel, self.qr_passes, self.orth_tol, st_dt, stack_lr)
         if key not in self._ref_fns:
             fn = (
                 torch.compile(_refresh_spikeflat_pair, fullgraph=True, dynamic=False)
@@ -496,7 +504,7 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
             )
             self._ref_fns[key] = partial(
                 fn, r_l=r_l, r_r=r_r, m_d=m_d, n_d=n_d, eps_rel=self.eps_rel,
-                orth_tol=self.orth_tol, state_dtype=st_dt, stack_lr=stack_lr,
+                qr_passes=self.qr_passes, orth_tol=self.orth_tol, state_dtype=st_dt, stack_lr=stack_lr,
             )
         return self._ref_fns[key]
 
@@ -857,6 +865,7 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
             rms_cap=self.rms_cap,
             adam_sandwich=self.adam_sandwich,
             split_fused=self.split_fused,
+            qr_passes=self.qr_passes,
             orth_tol=self.orth_tol,
             state_dtype=str(self.state_dtype),
             refresh_fallbacks=self.refresh_fallbacks,
@@ -879,6 +888,10 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
                 raise ValueError(
                     f'Checkpoint policy mismatch on {field}: {meta.get(field)} vs {getattr(self, field)}'
                 )
+        if meta.get('qr_passes', 3) != self.qr_passes:
+            raise ValueError(
+                f'Checkpoint policy mismatch on qr_passes: {meta.get("qr_passes", 3)} vs {self.qr_passes}'
+            )
         if meta.get('state_dtype') != str(self.state_dtype):
             raise ValueError(
                 f'Checkpoint state_dtype mismatch: {meta.get("state_dtype")} vs {str(self.state_dtype)}'

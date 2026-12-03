@@ -469,3 +469,24 @@ def test_cuda_forced_singular_lane_fallback_compiled():
     assert _exact_spec_gram(s['ql_ext']) < 0.02
     for p in params:
         assert torch.isfinite(p).all()
+
+
+def test_qr_passes_2_matches_qr_passes_3_and_rejects_mismatch():
+    torch.manual_seed(77)
+    p2 = torch.nn.Parameter(torch.randn(16, 16))
+    p3 = torch.nn.Parameter(p2.detach().clone())
+    cfg = dict(refresh_freq=1, warmup_refresh_steps=2, rank_frac=0.25, rank_cap=4, oversample=4, compile_kernels=False)
+    o2 = SpikeFlatKLShampoo([p2], qr_passes=2, **cfg)
+    o3 = SpikeFlatKLShampoo([p3], qr_passes=3, **cfg)
+    for _ in range(6):
+        g = torch.randn_like(p2)
+        p2.grad = g.clone()
+        p3.grad = g.clone()
+        o2.step()
+        o3.step()
+    assert o2.refresh_fallbacks == 0 and o3.refresh_fallbacks == 0
+    torch.testing.assert_close(p2, p3, atol=5e-4, rtol=5e-4)
+    saved = copy.deepcopy(o2.state_dict())
+    with pytest.raises(ValueError, match='qr_passes'):
+        o3.load_state_dict(saved)
+

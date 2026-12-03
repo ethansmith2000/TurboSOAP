@@ -1398,6 +1398,61 @@ Confirmed the full `2 × 2` factorial (`{zero-V, adam_sandwich} × {T = 1, T = 2
    - **Flagship Sandwich (`SpikeFlatKLShampoo + Adam V^{-1/4} Sandwich`, `T = 2`):** **`3.4022`** (`FQ 3.4254` — statistically identical to both `T = 1` arms, `|z| ≤ 0.54`, with ultra-tight `0.0006` seed spread `3.4019 / 3.4025`), **`491 MB` = `0.91×` FP32 AdamW** (`4.8×` smaller than FP32 SOAP, `30.1 GB = 0.60×` AdamW at 7B), **`21.46 ms` unloaded opt (`310.2 ms/step`, `5.0×` faster opt than FP32 eager SOAP)**, ZERO `V` transport, naturally bounded `RMS < 0.89`.
 3. **Next frontier:** (a) Package `SpikeFlatKLShampoo` cleanly into `/workspace/TurboSOAP` (with `adam_sandwich: bool`, `refresh_freq: int = 2`, `rank_frac`, `rank_cap`, `rms_cap`, versioned `state_dict`/`load_state_dict`, safe `grad is None` skipping, and CPU+GPU test suite — leaving `bf16_soap.py` untouched); and (b) test **width scaling (`d = 1536, ff = 4096`, ~350M, testing constant `r = 256` vs. proportional `r = d/4`)** and **`β₂ = 0.99` / longer-horizon** behavior!
 
+---
+
+### 8.21 Production Packaging (`spikeflat_kl.py`, `55c713e`) & 7-Arm Single-Variable Mechanism/Tuning 4k Probes (2026-12-03, Seed 206)
+
+Packaged production **`SpikeFlatKLShampoo`** into `/workspace/TurboSOAP` (`spikeflat_kl.py`, `--optimizer spikeflat_kl` wiring in `train_llm.py`, and 19-test CPU+GPU adversarial suite `tests/test_spikeflat_kl.py`, leaving `bf16_soap.py` untouched; committed & pushed to `origin/main` at `55c713e`). Verified **`65 / 65` combined CPU+GPU tests passing** (`19/19` in `test_spikeflat_kl.py`, `0` Dynamo graph breaks on CUDA for both `split_fused='none'` and zero-copy `split_fused='unfused'`, pure-BF16 FP32-sketch resume parity, and forced singular-lane Householder fallback).
+
+Next ran a controlled **7-arm single-variable 4k probe wave** (`scratch/spikeflat_probes_4k.py`, `seed = 206`, `HORIZON = 4000`, `n = 1,024` paired docs; `0.00e+00` CPU bit-parity verified on default control against §8.19's `spikeflat_kl_shampoo_T1_lr0.85x = 3.6460`). Every run verified bit-identical startup hashes (`e1e1e3ec9e / e99a8608b4 / 10.937245`), **`0 / 0` fallbacks** (including guarded `sCholQR2`!), and **`0` Dynamo graph breaks**:
+
+| Probe | Arm (1-Var Change vs. `sf_T1_lr0.85x`) | `@500` | `@2000` | **`@4000`** | **`FQ (3k–4k)`** | `Δ@4000 ± SE (z)` vs. `sf_T1_lr0.85x` | `ΔFQ ± SE (z)` | State MB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| *Ctrl* | **`sf_T1_lr0.85x`** *(lr 0.001275, β_C 0.95, tail 1.0, α 0.5)* | `4.7218` | `3.9061` | **`3.6460`** | **`3.6830`** | `0.00000` | `0.00000` | `356` |
+| **#3** | `sf_T1_lr0.85x_nesterov` *(lookahead momentum)* | **`4.7050`** | `3.9033` | **`3.6465`** | **`3.6831`** | `+0.00051 ± 0.00073 (+0.70)` | `+0.00008 ± 0.00070 (+0.12)` | `356` |
+| **#1** | `sf_T1_lr0.67x` *(lr 0.0010)* | `4.7351` | **`3.9020`** | `3.6476` | `3.6835` | `+0.00163 ± 0.00073 (+2.24)` | `+0.00050 ± 0.00072 (+0.70)` | `356` |
+| *Ref* | `sf_T1_lr1.0x` *(lr 0.0015)* | `4.7266` | `3.9134` | `3.6506` | `3.6882` | `+0.00462 ± 0.00072 (+6.39)` | `+0.00518 ± 0.00068 (+7.60)` | `356` |
+| **#4** | `sf_T1_lr0.85x_tail1.5` *(Ledoit-Wolf `tail_gamma=1.5`)* | `4.7270` | `3.9083` | `3.6510` | `3.6877` | `+0.00500 ± 0.00068 (+7.38)` | `+0.00472 ± 0.00066 (+7.14)` | `356` |
+| **#6b** | `sf_T4_lr0.85x_qr2` *(`T=4` + guarded `sCholQR2`)* | `4.7467` | `3.9135` | `3.6535` | `3.6906` | `+0.00753 ± 0.00071 (+10.68)` | `+0.00757 ± 0.00068 (+11.16)` | `356` |
+| **#6a** | `sf_T1_lr0.85x_asymR8` *(`r_L=d/4, r_R=d/8`)* | `4.7377` | `3.9128` | `3.6543` | `3.6909` | `+0.00836 ± 0.00073 (+11.43)` | `+0.00794 ± 0.00068 (+11.61)` | `316` |
+| *SOAP* | `unfused_fastqr10_vtrans` | `4.8345` | `3.9296` | `3.6563` | `3.6953` | `+0.01034 ± 0.00080 (+12.86)` | `+0.01227 ± 0.00081 (+15.10)` | `1,202` |
+| **#5** | `sf_T1_lr0.85x_pow0.6` *(harder apply power $\alpha=0.6$)* | `4.7504` | `3.9254` | `3.6613` | `3.6995` | `+0.01531 ± 0.00075 (+20.35)` | `+0.01645 ± 0.00075 (+21.96)` | `356` |
+| **#2** | `sf_T1_lr0.85x_bc99` *(slower curvature EMA $\beta_C=0.99$)* | `4.7615` | `3.9273` | `3.6644` | `3.7016` | `+0.01846 ± 0.00073 (+25.41)` | `+0.01860 ± 0.00070 (+26.72)` | `356` |
+
+**Decisive Takeaways:**
+1. **Every first-principles default of `SpikeFlatKLShampoo` held up cleanly:**
+   - **LR bowl bottom located:** `0.0015 (3.6506) → 0.001275 (3.6460) ← 0.0010 (3.6476)` — `0.001275` sits squarely at the optimum (`0.0010` led mid-run `@2k -0.0041` then under-stepped cooldown `+0.0016`).
+   - **Exact unbiased trace tail (`tail_gamma = 1.0`) & exact coupled KL exponent ($\alpha = 0.5$) validated:** Over-damping the flat tail (`1.5×`) cost `+0.0050 (z = +7.4)`, and over-whitening ($\alpha = 0.6$) cost `+0.0153 (z = +20.4)`.
+   - **Symmetric `r_L = r_R = d/4` validated:** Starving `r_R → d/8` saved only `40 MB` (`356 → 316 MB`) while costing `+0.0084 (z = +11.4)` (though still beating `unfused_fastqr10` by `-0.0020 / FQ -0.0043`).
+   - **Nesterov lookahead (`3.6465 / FQ 3.6831`)**: Strong early acceleration (`@500 -0.0169, z = -13.4`; `@2k -0.0028`), statistically tied with standard momentum at cooldown (`z = +0.70`, `FQ z = +0.12`).
+2. **`sCholQR2` (`passes = 2`) confirmed `0 / 0` fallbacks on thin sketches:** Even at ultra-cheap `T = 4` (`~13.5 ms` unloaded opt), `sf_T4_lr0.85x_qr2` (`3.6535 / FQ 3.6906`) beat every SOAP arm (`-0.0028` / `FQ -0.0047` vs. `unfused_fastqr10`) and beat `T = 5 lr0.85x` (`-0.0042`, `z = -6.0`) with zero `sCholQR2` fallbacks, showing guarded `sCholQR2` is a safe `~15%` refresh speedup option.
+3. **Strongest clue for any final 109M micro-check before scale-up:** Pushing curvature EMA slower (`β_C = 0.99`) hurt massively (`+0.0185, z = +25.4`), and pushing `tail_gamma` (`1.5`) / `apply_power` (`0.6`) upward also hurt — leaving only the *opposite* side (`β_C = 0.90` faster curvature EMA, `tail_gamma = 0.75` or `eps_rel = 1e-4`, `apply_power = 0.4`, plus one-sided `lm_head`) untested before moving to `d = 1536` (~350M) scale-up.
+
+---
+
+### 8.22 4-Arm Opposite-Side Bowl-Bracketing & One-Sided Embedding 4k Probes (2026-12-03, Seed 206)
+
+Closed out every remaining 109M tuning axis by testing the opposite side of all three degraded §8.21 axes (`β_C = 0.90`, `tail_gamma = 0.75`, `apply_power = 0.4`) plus a correlation-normalized one-sided right `d = 768` Spike-and-Flat SPD sandwich on the tied `tok_emb` / `lm_head` (`50257 × 768`, `~1 MB` extra state, `P_R = (S_R / mu_R + eps_rel I)^{-1/2}`). All 4 runs completed in 22 min on unloaded RTX 5090s with bit-identical startup hashes (`e1e1e3ec9e / e99a8608b4 / 10.937245`), **`0 / 0` fallbacks**, and **`0` Dynamo graph breaks**:
+
+| Arm | `@500` | `@2000` | **`@4000`** | **`FQ (3k–4k)`** | `Δ@4000 ± SE (z)` vs. `sf_T1_lr0.85x` | `ΔFQ ± SE (z)` | Unloaded `opt` ms (`step`) |
+|---|---:|---:|---:|---:|---:|---:|---|
+| *Ctrl* **`sf_T1_lr0.85x`** | `4.7218` | `3.9061` | **`3.6460`** | **`3.6830`** | `0.00000` | `0.00000` | `~30.5` |
+| `sf_T1_lr0.85x_bc90` (`β_C=0.90`) | `4.7267` | `3.9049` | `3.6472` | `3.6838` | `+0.00120 ± 0.00070 (+1.71)` | `+0.00082 ± 0.00068 (+1.22)` | `30.71` (`314.7`) |
+| `sf_T1_lr0.85x_tail0.75` (`γ=0.75`) | `4.7288` | `3.9097` | `3.6486` | `3.6859` | `+0.00264 ± 0.00072 (+3.67)` | `+0.00289 ± 0.00069 (+4.18)` | `32.58` (`317.8`) |
+| `sf_T1_lr0.85x_pow0.4` (`α=0.4`) | `4.7446` | `3.9111` | `3.6509` | `3.6881` | `+0.00489 ± 0.00072 (+6.79)` | `+0.00510 ± 0.00069 (+7.34)` | `33.17` (`317.3`) |
+| `sf_T1_lr0.85x_emb1side` (`tok_emb`) | `4.8501` | `3.9205` | `3.6579` | `3.6953` | `+0.01190 ± 0.00086 (+13.89)` | `+0.01228 ± 0.00084 (+14.65)` | `34.89` (`321.7`) |
+
+**Complete 3-Point Bowl Verdict (109M Exploration Closed Out):**
+1. **Every single first-principles default of `SpikeFlatKLShampoo` sits squarely at the global minimum of its 3-point bowl:**
+   - **LR:** `0.0010 (3.6476, +0.0016)` ← **`0.001275 (3.6460)`** → `0.0015 (3.6506, +0.0046)`
+   - **Curvature EMA $\beta_C$:** `0.90 (3.6472, +0.0012)` ← **`0.95 (3.6460)`** → `0.99 (3.6644, +0.0185)`
+   - **Ledoit-Wolf flat tail $\gamma_{\text{tail}}$:** `0.75 (3.6486, +0.0026)` ← **`1.00 (3.6460)`** → `1.50 (3.6510, +0.0050)`
+   - **Apply inverse-root power $\alpha$:** `0.40 (3.6509, +0.0049)` ← **`0.50 (3.6460)`** → `0.60 (3.6613, +0.0153)`
+2. **One-sided embedding / `lm_head` preconditioning cleanly retired (`+0.0119, z = +13.9`):** Whitening the shared residual-stream axis across sparse vocab rows disrupted early embedding geometry (`@500 +0.128`); keep `tok_emb` / `lm_head` on plain FP32 AdamW.
+3. **109M optimizer design is completely locked — ready for Scale-Up (`d = 1536, ff = 4096`, ~350M width/rank scaling & `β₂ = 0.99`).**
+
+
+
 
 
 
