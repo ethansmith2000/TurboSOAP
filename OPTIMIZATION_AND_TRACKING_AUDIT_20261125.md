@@ -1491,6 +1491,36 @@ All **6 / 6** runs verified bit-identical startup hashes (`a74a0457b5 / 0fc0d0b4
 3. **`β₂ = 0.99` (`β₂ > β₁ = β_C = 0.95`) under `rms_cap = 1.0` is completely stable:** `sf_sand_T2_cap256_b2_99` (`3.6142 / FQ 3.6567`) had `0` fallbacks, stayed within `+0.0010 (z = +1.55)` of `β₂ = 0.95`, and still beat both SOAP controls (`-3.7σ` to `-12.1σ`).
 4. **Guarded `sCholQR2 (qr_passes = 2)` boundary measured:** `0 / 0 / 0` fallbacks across all `9,000` steps (`~750k` refreshes) at `ext = 288` (`r = 256`), vs. `91` guarded per-lane Householder fallbacks (`~0.036%`) at `ext = 1056` (`r = 1024`), confirming `qr_passes = 3` as the right general default for high ranks (`r > 256`) and `qr_passes = 2` as a zero-fallback speedup at `r <= 256`.
 
+---
+
+### 8.24 Production Default Flip (`622c97d`) & 7-Arm 417M Follow-Up Wave (2026-12-03, Seed 206)
+
+Flipped `adam_sandwich=True` as the production default in `spikeflat_kl.py` and `--spikeflat-adam-sandwich` in `train_llm.py` (`68 / 68` CPU+GPU tests passing; committed & pushed at `622c97d`), then ran a **7-arm 417M follow-up wave** (`seed = 206`, `calls = 3000`, `horizon = 3000`, identical startup hashes `a74a0457b5 / 0fc0d0b448 / 11.096745 / val0 11.074772`, `0` Dynamo graph breaks across all 13 combined `seed = 206` 417M runs) testing: (1) `adam_sandwich` across `cap256 → cap384 → prop_d4 (r = 384/1024)` with `qr_passes = 3`, (2) `T = 1` vs. `T = 2` on `adam_sandwich`, and (3) LR sensitivity on **both** `sf_sand_T2_cap256` (`0.70 / 0.85 / 1.00e-3`) and `soap_1side_fastqr10` (`0.75 / 1.00 / 1.25e-3`):
+
+| Arm (all 13 `seed = 206` 417M runs, sorted by `@3000`) | `@500` | `@1500` | **`@3000`** | **`FQ (2250–3k)`** | Matrix State (`×AdamW`) | Peak VRAM | `FB (p/q/r)` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`sf_sand_T2_cap256_lr1.00`** *(New, `lr=1.00e-3`, `qr=2`)* | **`4.7016`** | **`3.9120`** | **`3.6034`** | **`3.6457`** | `1,873 MB` (`0.72×`) | `9.42 GiB` | `0 / 0 / 0` |
+| **`sf_sand_T2_prop_d4_qr3`** *(New, `r=384/1024`, `qr=3`)* | `4.7237` | `3.9136` | **`3.6080`** | **`3.6503`** | `2,670 MB` (`1.03×`) | `10.20 GiB` | **`0 / 0 / 0`** |
+| **`sf_sand_T2_cap384`** *(New, `r=384`, `qr=3`)* | `4.7286` | `3.9142` | **`3.6090`** | **`3.6514`** | `2,130 MB` (`0.82×`) | `9.67 GiB` | **`0 / 0 / 0`** |
+| `soap_1side_fastqr10_lr1.25` *(New, `lr=1.25e-3`)* | `4.8179` | `3.9346` | `3.6090` | `3.6537` | `2,916 MB` (`1.13×`) | `10.75 GiB` | `0 / 2 / 0` |
+| `sf_kl_T2_prop_d4` *(§8.23, zero-`V`, `r=384/1024`, `qr=2`)* | `4.7091` | `3.9191` | `3.6116` | `3.6541` | `2,022 MB` (`0.78×`) | `9.56 GiB` | `0 / 0 / 91` |
+| `sf_sand_T1_cap256` *(New, `T=1`, `qr=2`)* | `4.7238` | `3.9203` | `3.6124` | `3.6548` | `1,873 MB` (`0.72×`) | `9.42 GiB` | `0 / 0 / 0` |
+| `sf_sand_T2_cap256` *(§8.23, `lr=0.85e-3`, `qr=2`)* | `4.7246` | `3.9192` | `3.6133` | `3.6554` | `1,873 MB` (`0.72×`) | `9.42 GiB` | `0 / 0 / 0` |
+| `sf_sand_T2_cap256_b2_99` *(§8.23, `β₂=0.99`)* | `4.7285` | `3.9219` | `3.6142` | `3.6567` | `1,873 MB` (`0.72×`) | `9.42 GiB` | `0 / 0 / 0` |
+| `soap_1side_fastqr10` *(§8.23, `lr=1.00e-3`)* | `4.8451` | `3.9396` | `3.6171` | `3.6616` | `2,916 MB` (`1.13×`) | `10.75 GiB` | `0 / 0 / 0` |
+| `sf_sand_T2_cap256_lr0.70` *(New, `lr=0.70e-3`)* | `4.7534` | `3.9245` | `3.6222` | `3.6635` | `1,873 MB` (`0.72×`) | `9.42 GiB` | `0 / 0 / 0` |
+| `soap_unfused_proc10_qr50` *(§8.23, `4096×4096` SOAP)* | `4.7960` | `3.9407` | `3.6225` | `3.6664` | `6,534 MB` (`2.52×`) | `18.32 GiB` | `47 / 0 / 0` |
+| `sf_kl_T2_cap256` *(§8.23, zero-`V`, `r=256`)* | `4.7153` | `3.9353` | `3.6273` | `3.6702` | `1,225 MB` (`0.47×`) | `8.79 GiB` | `0 / 0 / 0` |
+| `soap_1side_fastqr10_lr0.75` *(New, `lr=0.75e-3`)* | `4.8722` | `3.9581` | `3.6398` | `3.6832` | `2,916 MB` (`1.13×`) | `10.75 GiB` | `0 / 0 / 0` |
+
+**Key Paired Per-Document Contrasts (`n = 1,024` docs; negative = first arm better):**
+- **`sf_sand_T2_cap256_lr1.00` vs. `soap_1side_fastqr10_lr1.25`:** **`-0.0056 ± 0.0007 (z = -7.65)`** / **`FQ -0.0080 ± 0.0007 (z = -11.19)`** — lead *widens* when both move up in LR (`-0.0039 → -0.0056`), at `1.56×` less state and `0` fallbacks (vs. `2` QR fallbacks on SOAP at `1.25e-3`).
+- **`sf_sand_T2_prop_d4_qr3` vs. zero-`V` `sf_kl_T2_prop_d4`:** **`-0.0035 ± 0.0007 (z = -4.82)`** / **`FQ -0.0038 ± 0.0007 (z = -5.45)`** — `adam_sandwich` wins significantly even at full proportional `r = d/4 = 384/1024`, AND `qr_passes = 3` drops `ext = 1056` fallbacks from `91 → 0`.
+- **`sf_sand_T2_cap384` vs. `sf_sand_T2_cap256`:** **`-0.0043 ± 0.0006 (z = -6.73)`** / **`FQ -0.0040 ± 0.0006 (z = -6.68)`**; vs. uncapped **`sf_sand_T2_prop_d4_qr3`**: `+0.0010 ± 0.0006 (z = +1.49)` / `FQ +0.0010 (z = +1.73)` — capturing `81%` of the remaining rank gain at `0.82×` AdamW state (`2,130 MB`) with `0` fallbacks.
+- **`sf_sand_T1_cap256` vs. `sf_sand_T2_cap256`:** `-0.0009 ± 0.0006 (z = -1.40)` / `FQ -0.0006 (z = -0.92)` — confirming `T = 2` matches `T = 1` at 417M.
+- **Open LR-bracket note:** Both `sf_sand_T2_cap256` (`0.70 → 0.85 → 1.00e-3`, `-0.0099`) and `soap_1side_fastqr10` (`0.75 → 1.00 → 1.25e-3`, `-0.0081`) were still improving at their upper LR edges under GPT-2 fixed `std = 0.02` init + short `3k` horizon — upper turn-up points (`1.2–1.5e-3` for `sf_sand`, `1.5–1.8e-3` for SOAP) remain to be bracketed before paper-grade 417M claims.
+
+
 
 
 
