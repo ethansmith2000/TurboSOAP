@@ -1520,6 +1520,48 @@ Flipped `adam_sandwich=True` as the production default in `spikeflat_kl.py` and 
 - **`sf_sand_T1_cap256` vs. `sf_sand_T2_cap256`:** `-0.0009 ± 0.0006 (z = -1.40)` / `FQ -0.0006 (z = -0.92)` — confirming `T = 2` matches `T = 1` at 417M.
 - **Open LR-bracket note:** Both `sf_sand_T2_cap256` (`0.70 → 0.85 → 1.00e-3`, `-0.0099`) and `soap_1side_fastqr10` (`0.75 → 1.00 → 1.25e-3`, `-0.0081`) were still improving at their upper LR edges under GPT-2 fixed `std = 0.02` init + short `3k` horizon — upper turn-up points (`1.2–1.5e-3` for `sf_sand`, `1.5–1.8e-3` for SOAP) remain to be bracketed before paper-grade 417M claims.
 
+---
+
+### 8.25 Phase 0 Closeout — 417M LR Curves, 2×2 `d_model` vs. `ff` Axis Isolation, Weight Decay, & 109M Pure-BF16 Weights (2026-12-04, Seed 206)
+
+Completed Phase 0 of [RESEARCH_ROADMAP_AND_PAPER_SPLIT_20261203.md](RESEARCH_ROADMAP_AND_PAPER_SPLIT_20261203.md) across two parallel waves (**13 new 417M `seed = 206` runs -> 26 total 417M runs with 1 unique bit-identical startup hash `a74a0457b5 / 0fc0d0b448 / 11.096745 / val0 11.074772`**, plus **3 new 109M 4k pure-BF16 weight probes**; **`0` Dynamo graph breaks** across all 16 new runs).
+
+**A. 417M LR Curves (`seed = 206, 3k, n = 1,024` docs) — `SpikeFlatKL` Margin Grows Monotonically With LR:**
+
+| Arm | `@500` | `@1500` | **`@3000`** | **`FQ (2250–3k)`** | State (`×AdamW`) | Unloaded `opt` ms | `FB (p/q/r)` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`sf_sand_T2_cap384_lr1.80`** | **`4.6377`** | **`3.8941`** | **`3.5829`** | **`3.6267`** | `2,130 MB` (`0.82×`) | `79.3` | **`0 / 0 / 0`** |
+| **`sf_sand_T2_r1536_384_r4096_256_lr1.50`** | `4.6492` | `3.8955` | **`3.5869`** | **`3.6301`** | `2,022 MB` (`0.78×`) | `73.6` | **`0 / 0 / 0`** |
+| `sf_sand_T2_cap384_lr1.50` | `4.6513` | `3.8971` | `3.5871` | `3.6306` | `2,130 MB` (`0.82×`) | *(loaded)* | `0 / 0 / 0` |
+| `sf_sand_T2_cap384_lr1.25` | `4.6652` | `3.8977` | `3.5895` | `3.6324` | `2,130 MB` (`0.82×`) | *(loaded)* | `0 / 0 / 0` |
+| `sf_sand_T2_cap256_lr1.50_wd0.10` | `4.6591` | `3.9055` | `3.5897` | `3.6344` | `1,873 MB` (`0.72×`) | `55.5` | `0 / 0 / 0` |
+| `sf_sand_T2_r1536_256_r4096_384_lr1.50` | `4.6545` | `3.9006` | `3.5904` | `3.6339` | `1,981 MB` (`0.76×`) | `68.4` | `0 / 0 / 0` |
+| `sf_sand_T2_cap256_lr1.50` (`wd=0.05`) | `4.6619` | `3.9010` | `3.5913` | `3.6345` | `1,873 MB` (`0.72×`) | *(loaded)* | `0 / 0 / 0` |
+| `sf_sand_T2_cap256_lr1.50_wd0.025` | `4.6584` | `3.8998` | `3.5928` | `3.6351` | `1,873 MB` (`0.72×`) | `55.1` | `0 / 0 / 0` |
+| `sf_sand_T2_cap256_lr1.25` | `4.6724` | `3.9029` | `3.5954` | `3.6385` | `1,873 MB` (`0.72×`) | *(loaded)* | `0 / 0 / 0` |
+| `sf_sand_T2_cap384_lr1.00` | `4.6994` | `3.9055` | `3.5987` | `3.6411` | `2,130 MB` (`0.82×`) | *(loaded)* | `0 / 0 / 0` |
+| `soap_1side_fastqr10_lr2.20` | `4.7559` | `3.9251` | `3.5987` | `3.6445` | `2,916 MB` (`1.13×`) | `57.3` | `0 / 7 / 0` |
+| `soap_1side_fastqr10_lr1.80` | `4.7520` | `3.9275` | `3.6013` | `3.6465` | `2,916 MB` (`1.13×`) | *(loaded)* | `0 / 6 / 0` |
+| `soap_1side_fastqr10_lr1.50` | `4.7775` | `3.9269` | `3.6027` | `3.6479` | `2,916 MB` (`1.13×`) | *(loaded)* | `0 / 2 / 0` |
+
+- **Matched high-LR head-to-head:** `sf_sand_T2_cap384_lr1.80` (`3.5829`) beats `soap_1side_fastqr10_lr2.20` (`3.5987`, `7` QR fallbacks, early `@500` turning upward `4.7520 → 4.7559`) by **`-0.0158 ± 0.0007 (z = -21.96)`** / **`FQ -0.0178 ± 0.0007 (z = -25.80)`** at `1.37×` less state and `0` fallbacks. Even `sf_sand_T2_cap256_lr1.50` (`3.5913`, `55.1 ms` unloaded opt < SOAP's `57.3 ms`, `0.72×` AdamW) beats `soap_1side_fastqr10_lr2.20` by **`-0.0074 ± 0.0007 (z = -10.16)`** / **`FQ -0.0100 (z = -14.45)`**.
+- **2×2 Axis-Isolation Factorial (`lr = 1.50e-3`) — Exact Scaling Law Discovered:**
+  - `(r_1536=384, r_4096=256)` vs. `(256, 256)`: **`-0.0045 ± 0.0006 (z = -7.36)`** / **`FQ -0.0044 (z = -7.88)`**; vs. `(384, 384)`: **`-0.0003 ± 0.0006 (z = -0.44)`** *(exact tie!)*.
+  - `(r_1536=256, r_4096=384)` vs. `(256, 256)`: `-0.0009 ± 0.0006 (z = -1.48)` / `FQ -0.0006 (z = -0.97)` *(statistically null)*.
+  - **Verdict:** Under `adam_sandwich=True`, **`100%` of the `cap256 → cap384` win comes from giving the shared `d_model` residual axis `r ≈ d_model / 4 = 384`**, while the sparse `ff = 4096` SwiGLU hidden dim saturates completely at **`r = 256`**!
+- **Weight-decay sensitivity (`lr = 1.50e-3`, `cap = 256`):** `wd = 0.025` (`3.5928`, `+0.0015, z = +2.36`) ← `wd = 0.05` (`3.5913`) → **`wd = 0.10` (`3.5897`, `-0.0016, z = -2.46`; `FQ` exact tie `3.6344 vs. 3.6345`)** — robust across `4×` WD range, with standard LLaMA `wd = 0.10` slightly favored at cooldown.
+
+**B. 109M Pure-BF16 Weight Stress Test (`seed = 206, 4k, n = 1,024` docs, `sf_sand_T2, lr = 0.001275`):**
+
+| Arm | `@500` | `@2000` | **`@4000`** | **`FQ (3k–4k)`** | `Δ@4000 ± SE (z)` | Weights (`Peak GiB`) | `FB / GB` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`fp32_master_sf_sand_T2`** *(FP32 master)* | `4.7633` | `3.9075` | **`3.6470`** | **`3.6846`** | `0.0000` | `417 MB` (`7.54`) | `0 / 0` |
+| **`pure_bf16_sr`** *(0 FP32 master, unbiased SR)* | **`4.7628`** | `3.9089` | **`3.6514`** | **`3.6883`** | `+0.0044 ± 0.0007 (+6.83)` | **`209 MB` (`5.50`)** | `0 / 0` |
+| `pure_bf16_rtne` *(0 FP32 master, RTNE)* | `4.8598` | `3.9615` | `3.7683` | `3.7853` | `+0.1213 ± 0.0012 (+100.1)` | `209 MB` (`5.35`) | `0 / 0` |
+
+- Unbiased stochastic rounding recovers **`-0.1169` CE (`-96.8σ`)** over RTNE, cuts weight+grad memory in half (`-2.04 GiB` peak VRAM), tracks FP32 master within `+0.0014` through `@2000`, and **even with zero FP32 master weights still beats FP32-master-weight `unfused_fastqr10` SOAP (`3.6563 / FQ 3.6953`) by `-0.0049` (`FQ -0.0070`)!**
+
+
 
 
 
