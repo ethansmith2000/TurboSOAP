@@ -538,17 +538,37 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
         return tuple(out)
 
     @staticmethod
-    def _cold_init_thin_q(g_mat: torch.Tensor, ext: int, side: str, state_dtype: torch.dtype) -> torch.Tensor:
+    def _cold_init_thin_q_pair(
+        g_mat: torch.Tensor, ext_l: int, ext_r: int, state_dtype: torch.dtype,
+        chunk_elems: int = 8_388_608,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Chunked single-SVD cold init returning (ql_ext, qr_ext) with bounded peak VRAM."""
         b, m_d, n_d = g_mat.shape
-        u, _, vh = torch.linalg.svd(g_mat.float(), full_matrices=False)
-        q_init = u[:, :, :ext] if side == 'left' else vh.transpose(-1, -2)[:, :, :ext]
-        if q_init.shape[-1] < ext:
-            dim = m_d if side == 'left' else n_d
-            pad = torch.randn(b, dim, ext - q_init.shape[-1], device=g_mat.device, dtype=FP32)
-            pad = pad - torch.bmm(q_init, torch.bmm(q_init.transpose(-1, -2), pad))
-            pad = torch.linalg.qr(pad, mode='reduced').Q
-            q_init = torch.cat([q_init, pad], dim=-1)
-        return q_init.to(state_dtype).contiguous()
+        dev = g_mat.device
+        ql_out = torch.empty(b, m_d, ext_l, device=dev, dtype=state_dtype)
+        qr_out = torch.empty(b, n_d, ext_r, device=dev, dtype=state_dtype)
+        chunk_b = max(1, int(chunk_elems) // max(1, m_d * n_d))
+
+        def _finish(q_init: torch.Tensor, ext: int, dim: int) -> torch.Tensor:
+            if q_init.shape[-1] < ext:
+                pad = torch.randn(q_init.shape[0], dim, ext - q_init.shape[-1], device=dev, dtype=FP32)
+                pad = pad - torch.bmm(q_init, torch.bmm(q_init.transpose(-1, -2), pad))
+                pad = torch.linalg.qr(pad, mode='reduced').Q
+                q_init = torch.cat([q_init, pad], dim=-1)
+            return q_init.to(state_dtype)
+
+        for i0 in range(0, b, chunk_b):
+            i1 = min(b, i0 + chunk_b)
+            u, _, vh = torch.linalg.svd(g_mat[i0:i1].float(), full_matrices=False)
+            ql_out[i0:i1].copy_(_finish(u[:, :, :ext_l], ext_l, m_d))
+            qr_out[i0:i1].copy_(_finish(vh.transpose(-1, -2)[:, :, :ext_r], ext_r, n_d))
+            del u, vh
+        return ql_out.contiguous(), qr_out.contiguous()
+
+    @staticmethod
+    def _cold_init_thin_q(g_mat: torch.Tensor, ext: int, side: str, state_dtype: torch.dtype) -> torch.Tensor:
+        ql, qr = SpikeFlatKLShampoo._cold_init_thin_q_pair(g_mat, ext, ext, state_dtype)
+        return ql if side == 'left' else qr
 
     def _householder_fallback_lane(
         self, s: dict, side: str, i: int, r: int, dim: int, bc2_now: float, state_dtype: torch.dtype
@@ -728,12 +748,11 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
                     bc2_0 = 1.0 - cb
                     if self.adam_sandwich:
                         b2 = group['betas'][1]
-                        v0 = (1.0 - b2) * gf.square()
-                        s['v'] = v0.to(st_dt).contiguous()
-                        gt = (gf / ((v0 / (1.0 - b2)).sqrt() + group['eps'])).to(st_dt)
-                        gtf = gt.float()
-                        ql_ext = self._cold_init_thin_q(gt, ext_l, 'left', st_dt)
-                        qr_ext = self._cold_init_thin_q(gt, ext_r, 'right', st_dt)
+                        v_hat0 = gf.square()
+                        s['v'] = ((1.0 - b2) * v_hat0).to(st_dt).contiguous()
+                        gt = (gf / (v_hat0.sqrt().add_(group['eps']))).to(st_dt)
+                        del v_hat0, gf, gs
+                        ql_ext, qr_ext = self._cold_init_thin_q_pair(gt, ext_l, ext_r, st_dt)
                         yl = bc2_0 * (
                             0.5 * ql_ext.float()
                             + 0.5 * mm32(gt, torch.bmm(gt.transpose(-1, -2), ql_ext)) / float(n_d)
@@ -742,12 +761,15 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
                             0.5 * qr_ext.float()
                             + 0.5 * mm32(gt.transpose(-1, -2), torch.bmm(gt, qr_ext)) / float(m_d)
                         )
-                        tr_l = bc2_0 * (0.5 * float(m_d) + 0.5 * gtf.square().sum(dim=(1, 2)) / float(n_d))
-                        tr_r = bc2_0 * (0.5 * float(n_d) + 0.5 * gtf.square().sum(dim=(1, 2)) / float(m_d))
+                        gt_sq_sum = gt.float().square().sum(dim=(1, 2))
+                        tr_l = bc2_0 * (0.5 * float(m_d) + 0.5 * gt_sq_sum / float(n_d))
+                        tr_r = bc2_0 * (0.5 * float(n_d) + 0.5 * gt_sq_sum / float(m_d))
+                        del gt, gt_sq_sum
                     else:
-                        g_rms = gf.square().mean(dim=(1, 2)).clamp_min(1e-16).sqrt()
-                        ql_ext = self._cold_init_thin_q(gs, ext_l, 'left', st_dt)
-                        qr_ext = self._cold_init_thin_q(gs, ext_r, 'right', st_dt)
+                        g_sq_sum = gf.square().sum(dim=(1, 2))
+                        g_rms = (g_sq_sum / float(m_d * n_d)).clamp_min(1e-16).sqrt()
+                        del gf
+                        ql_ext, qr_ext = self._cold_init_thin_q_pair(gs, ext_l, ext_r, st_dt)
                         yl = bc2_0 * (
                             0.5 * g_rms.view(b_eff, 1, 1) * ql_ext.float()
                             + 0.5 * mm32(gs, torch.bmm(gs.transpose(-1, -2), ql_ext))
@@ -760,12 +782,13 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
                         )
                         tr_l = bc2_0 * (
                             0.5 * float(m_d) * g_rms
-                            + 0.5 * gf.square().sum(dim=(1, 2)) / (float(n_d) * g_rms)
+                            + 0.5 * g_sq_sum / (float(n_d) * g_rms)
                         )
                         tr_r = bc2_0 * (
                             0.5 * float(n_d) * g_rms
-                            + 0.5 * gf.square().sum(dim=(1, 2)) / (float(m_d) * g_rms)
+                            + 0.5 * g_sq_sum / (float(m_d) * g_rms)
                         )
+                        del gs, g_sq_sum
                     d_l, tau_l = woodbury_params_from_sketch(
                         yl, ql_ext, tr_l, bc2_0, r=r_l, dim=m_d, eps_rel=self.eps_rel
                     )
