@@ -1561,6 +1561,46 @@ Completed Phase 0 of [RESEARCH_ROADMAP_AND_PAPER_SPLIT_20261203.md](RESEARCH_ROA
 
 - Unbiased stochastic rounding recovers **`-0.1169` CE (`-96.8σ`)** over RTNE, cuts weight+grad memory in half (`-2.04 GiB` peak VRAM), tracks FP32 master within `+0.0014` through `@2000`, and **even with zero FP32 master weights still beats FP32-master-weight `unfused_fastqr10` SOAP (`3.6563 / FQ 3.6953`) by `-0.0049` (`FQ -0.0070`)!**
 
+---
+
+### 8.26 Phase 1 Closeout — 6-Optimizer Update-Geometry Mechanism, Generality (GQA / Sparse MoE / ViT), & FineWeb-Edu 10BT Multi-GPU Trainer (2026-12-04)
+
+Completed Phase 1 of [RESEARCH_ROADMAP_AND_PAPER_SPLIT_20261203.md](RESEARCH_ROADMAP_AND_PAPER_SPLIT_20261203.md): (A) 6-arm full-trajectory SVD update-geometry causal decomposition (`scratch/mechanism_geometry_4k.py`), (B) 10-arm architectural/modality generality suite (`scratch/generality_probes.py`: ViT-S CIFAR-100, Sparse Top-2 MoE, and 375M GQA), and (C) production multi-GPU FineWeb-Edu 10BT trainer (`train_fineweb.py`, `9 / 9` CPU tests + CUDA `124m` and `1.17B GQA` smoke tests). Every run verified bit-identical per-task startup hashes and **`0` Dynamo graph breaks**.
+
+**A. P1.1 Full-Trajectory 6-Optimizer Update-Geometry Mechanism (`109M OWT, seed = 206, 4k, n = 1,024` docs, steady mean over calls `500..3500` across 7 layers):**
+
+| Optimizer | `@4000` | `FQ (3k–4k)` | `srank(U)` | `erank(U)` | `top1%` | `step_spec` (`lr·‖U‖₂`) | `step_rms` | `cos(U, G)` | State MB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`full_kl_shampoo_T2`** *(Full-rank KL oracle)* | **`3.6338`** | **`3.6706`** | **`136.86`** | **`505.0`** | **`1.79%`** | **`0.01212`** | `0.000112` | **`0.1659`** | `1,377` |
+| **`sf_sand_T2`** *(Strict $O(d \cdot r)$ default)* | **`3.6470`** | **`3.6846`** | **`96.36`** | **`424.8`** | **`2.25%`** | **`0.01269`** | `0.000111` | **`0.1655`** | **`491`** |
+| `muon_ref` *(Moonlight NS-5 polar)* | `3.6481` | `3.6865` | `417.84` | `670.9` | `0.24%` | `0.01348` | `0.000305` | `0.2767` | `135` |
+| `sf_kl_T2_zeroV` *(Strict $O(d \cdot r)$ zero-`V`)* | `3.6494` | `3.6863` | `96.52` | `406.7` | `2.79%` | `0.01438` | `0.000108` | `0.1707` | `356` |
+| `soap_unfused_fastqr10` *(Eigenbasis Adam)* | `3.6563` | `3.6953` | `53.40` | `412.4` | `4.72%` | **`0.02022`** | `0.000120` | `0.1794` | `1,202` |
+| `adamw_ref` *(First-order)* | `3.8181` | `3.8581` | `18.07` | `170.9` | `8.27%` | `0.01775` | `0.000072` | `0.3964` | `540` |
+
+- **Exact causal mechanism unlocked:**
+  1. **Coupled KL-Shampoo is the true full-rank oracle:** Unfused two-sided `full_kl_shampoo_T2` (`3.6338`, new all-time 109M 4k record) crushes full unfused SOAP by **`-0.0226 ± 0.0008 (z = -27.86, FQ -0.0247, z = -30.90)`** and crushes Moonlight Muon by **`-0.0144 ± 0.0008 (z = -17.64, FQ -0.0159, z = -20.28)`**.
+  2. **Why SOAP loses to coupled KL (`-27.9σ` oracle / `-12.4σ` `sf_sand_T2`):** Elementwise eigenbasis Adam in SOAP concentrates `4.72%` of update energy into rank-1 spikes, cutting `srank(U)` to `53.4` (`2.6×` below `full_kl_shampoo_T2`) and inflating spectral step size `lr·‖U‖₂` to `0.02022` (`1.67×` higher at the same `step_rms`). `sf_sand_T2` reproduces `full_kl_shampoo_T2`'s deep curvature whitening (`cos(U, G) = 0.1655` vs. `0.1659`) and low spectral step (`0.01269` vs. `0.01212`) at `2.8×` less state (`0.91×` AdamW).
+  3. **Why coupled KL beats Muon (`-17.6σ` oracle / `FQ -2.61σ` `sf_sand_T2`):** Muon achieves flat `srank = 417.8` via memoryless polar orthogonalization, but lacks long-horizon curvature memory (`cos(U, G) = 0.2767` vs. `0.1655`).
+
+**B. P1.3 Architectural & Modality Generality (`seed = 206`, `0` Graph Breaks & `0` SpikeFlat Fallbacks Across All 10 Runs):**
+1. **Sparse Top-2 MoE LM (`134.8M` params, `d=512, L=8`, `8` experts × `ff=1024`, `3k` OWT, `n = 1,024` docs):**
+   - **`spikeflat_kl`**: **`3.7606 / FQ 3.7991`** (`788 MB` < AdamW's `832 MB`!, `peak = 6.84 GiB`)
+   - vs. `turbosoap` (`3.7720 / FQ 3.8110`, `800 MB`): **`-0.0114 ± 0.0008 (z = -13.74)`** / **`FQ -0.0119 (z = -14.58)`**
+   - vs. `muon` (`3.7905 / FQ 3.8314`, `208 MB`): **`-0.0299 ± 0.0009 (z = -35.01)`** / **`FQ -0.0324 (z = -39.00)`** *(sparse expert gradient noise penalizes memoryless Muon heavily!)*
+   - vs. `adamw` (`3.9628 / FQ 4.0042`, `832 MB`): **`-0.2023 ± 0.0017 (z = -121.36)`**
+2. **375M GQA LM (`d=1536, L=12, H=16, kv=4, ff=4096`, rectangular `384×1536` `W_K, W_V`, `3k` OWT, `n = 1,024` docs):**
+   - **`spikeflat_kl`**: **`3.6279 / FQ 3.6710`** (`1,887 MB = 0.83×` AdamW, `peak = 9.04 GiB`, `0` fallbacks)
+   - vs. `turbosoap` (`3.6386 / FQ 3.6835`, `2,612 MB`, `11` QR fallbacks): **`-0.0107 ± 0.0008 (z = -13.99)`** / **`FQ -0.0125 ± 0.0007 (z = -17.03)`**
+3. **ViT-S CIFAR-100 (`21.3M`, `40` epochs from scratch w/ Mixup+CutMix+RandAugment, `n = 5,000` paired val examples, untuned LRs):**
+   - `turbosoap` (`506 MB = 3.12×` state, `34` QR fb): `1.2988 / 69.10%`
+   - **`spikeflat_kl`** (`162 MB = 1.00×` AdamW, `0` fb): **`1.3974 / 66.18%`** — beats `muon` (`1.4291 / 65.30%`, `dCE = -0.0316, z = -4.02`) and crushes `adamw` (`3.0570 / 26.92%`, `+39.26 pp, z = +51.61`).
+
+**C. Production Multi-GPU FineWeb-Edu 10BT Trainer (`train_fineweb.py` + `tests/test_train_fineweb.py`):**
+- Verified `9 / 9` CPU tests + CUDA `124m` smoke tests across all 5 Paper 2 optimizers (`adamw, muon, turbosoap, shampoo, spikeflat_kl`) with bit-identical startup hashes (`c9d2071c77 / 09c80c0e20`) and `0` graph breaks.
+- Verified **`1.17B` GQA (`1,166,288,896` params, `d=2048, L=24, H=16, kv=4, ff=5504`)** fits cleanly inside a single 32 GiB RTX 5090 in pure DDP (`0` graph breaks, bit-identical hashes `2f9f8f057f / 87ddfae7fd`): `spikeflat_kl` (`r_2048=512, r_5504=256`, `6,109 MB = 0.75×` FP32 AdamW, `peak = 27.70 GiB` due to unchunked step-0 cold SVD), `muon` (`2,028 MB`, `16.29 GiB`), `turbosoap` (`9,312 MB = 1.15×`, `24.98 GiB`).
+
+
 
 
 
