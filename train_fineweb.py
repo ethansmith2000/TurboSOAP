@@ -561,15 +561,15 @@ class WarmShampoo(torch.optim.Optimizer):
                     if self.variant == 'graft':
                         s['v'] = torch.zeros_like(s['m'])
                     bc2_0 = 1.0 - cb
-                    eye_l = torch.eye(m_d, device=dev, dtype=BF16).unsqueeze(0).expand(b, -1, -1).contiguous()
-                    eye_r = torch.eye(n_d, device=dev, dtype=BF16).unsqueeze(0).expand(b, -1, -1).contiguous()
                     if mode in ('two_sided', 'left'):
+                        eye_l = torch.eye(m_d, device=dev, dtype=BF16).unsqueeze(0).expand(b, -1, -1).contiguous()
                         s['cl'] = (1.0 - cb) * mm32(gb, gb.transpose(-1, -2)) / float(n_d)
-                        s['ql'] = eye_l.clone()
+                        s['ql'] = eye_l
                         s['pl'] = eye_l.clone()
                     if mode in ('two_sided', 'right'):
+                        eye_r = torch.eye(n_d, device=dev, dtype=BF16).unsqueeze(0).expand(b, -1, -1).contiguous()
                         s['cr'] = (1.0 - cb) * mm32(gb.transpose(-1, -2), gb) / float(m_d)
-                        s['qr'] = eye_r.clone()
+                        s['qr'] = eye_r
                         s['pr'] = eye_r.clone()
                     continue
 
@@ -876,6 +876,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument('--beta2', type=float, default=0.95)
     ap.add_argument('--shampoo-beta', type=float, default=0.95)
     ap.add_argument('--compile-opt', action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument('--compile-model', action=argparse.BooleanOptionalAction, default=False)
 
     ap.add_argument('--soap-mode', choices=('one_sided', 'two_sided'), default='one_sided')
     ap.add_argument('--soap-max-precond-dim', type=int, default=1536)
@@ -951,8 +952,12 @@ def main(argv=None):
     init_hash = tensor_digest(raw_model.named_parameters())
     n_total = sum(p.numel() for p in raw_model.parameters())
 
-    model: nn.Module = DDP(raw_model, device_ids=[local_rank] if device.type == 'cuda' else None) if is_dist else raw_model
+    ddp_model: nn.Module = DDP(raw_model, device_ids=[local_rank] if device.type == 'cuda' else None) if is_dist else raw_model
     opt = build_optimizer(raw_model, args)
+    fwd_model: nn.Module = (
+        torch.compile(ddp_model, dynamic=False, fullgraph=(not args.grad_ckpt))
+        if (args.compile_model and device.type == 'cuda') else ddp_model
+    )
     loss_fn = torch.compile(ce_loss, fullgraph=True, dynamic=False, options={'emulate_precision_casts': True}) if device.type == 'cuda' else ce_loss
 
     start_step = 0
@@ -987,18 +992,18 @@ def main(argv=None):
     dev_ds = FineWebMemmap(args.data_dir / 'dev.bin', args.seq_len, shuffle_seed=None)
 
     def do_backward(step_idx: int) -> tuple[float, float]:
-        model.zero_grad(set_to_none=True)
+        ddp_model.zero_grad(set_to_none=True)
         g_start = (step_idx - 1) * args.global_batch + rank * per_rank_batch
         tokens = torch.from_numpy(train_ds.get_batch(g_start, per_rank_batch)).to(device, non_blocking=True)
         losses = []
         for ai, mb in enumerate(tokens.split(args.microbatch)):
-            sync_ctx = model.no_sync() if (is_dist and ai < grad_accum - 1) else torch.enable_grad()
+            sync_ctx = ddp_model.no_sync() if (is_dist and ai < grad_accum - 1) else torch.enable_grad()
             with sync_ctx:
                 if device.type == 'cuda':
                     with sdpa_kernel(SDPBackend.FLASH_ATTENTION), torch.autocast('cuda', dtype=BF16):
-                        loss = loss_fn(model(mb[:, :-1]), mb[:, 1:]) / grad_accum
+                        loss = loss_fn(fwd_model(mb[:, :-1]), mb[:, 1:]) / grad_accum
                 else:
-                    loss = loss_fn(model(mb[:, :-1]), mb[:, 1:]) / grad_accum
+                    loss = loss_fn(fwd_model(mb[:, :-1]), mb[:, 1:]) / grad_accum
                 loss.backward()
                 losses.append(loss.detach())
         norm = torch.nn.utils.clip_grad_norm_(raw_model.parameters(), 1.0, foreach=True)
@@ -1007,6 +1012,9 @@ def main(argv=None):
     start_t = time.monotonic()
     validations = []
     doc_map = {}
+
+    from torch._dynamo.utils import counters
+    counters.clear()
 
     if start_step == 0:
         l1, n1 = do_backward(1)
@@ -1020,8 +1028,6 @@ def main(argv=None):
         l1, n1, g1_hash = 0.0, 0.0, ''
 
     step_ms, opt_ms = [], []
-    from torch._dynamo.utils import counters
-    counters.clear()
 
     eval_steps = set(range(args.eval_every, args.steps + 1, args.eval_every))
     eval_steps.add(args.steps)
@@ -1098,6 +1104,7 @@ def main(argv=None):
             aux_lr=args.aux_lr,
             weight_decay=args.weight_decay,
             schedule=args.schedule,
+            compile_model=bool(args.compile_model),
             initial_parameters_sha256=init_hash,
             initial_gradient_sha256=g1_hash,
             initial_loss=l1,
