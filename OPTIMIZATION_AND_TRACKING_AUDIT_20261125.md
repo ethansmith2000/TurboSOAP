@@ -1600,6 +1600,62 @@ Completed Phase 1 of [RESEARCH_ROADMAP_AND_PAPER_SPLIT_20261203.md](RESEARCH_ROA
 - Verified `9 / 9` CPU tests + CUDA `124m` smoke tests across all 5 Paper 2 optimizers (`adamw, muon, turbosoap, shampoo, spikeflat_kl`) with bit-identical startup hashes (`c9d2071c77 / 09c80c0e20`) and `0` graph breaks.
 - Verified **`1.17B` GQA (`1,166,288,896` params, `d=2048, L=24, H=16, kv=4, ff=5504`)** fits cleanly inside a single 32 GiB RTX 5090 in pure DDP (`0` graph breaks, bit-identical hashes `2f9f8f057f / 87ddfae7fd`): `spikeflat_kl` (`r_2048=512, r_5504=256`, `6,109 MB = 0.75×` FP32 AdamW, `peak = 27.70 GiB` due to unchunked step-0 cold SVD), `muon` (`2,028 MB`, `16.29 GiB`), `turbosoap` (`9,312 MB = 1.15×`, `24.98 GiB`).
 
+---
+
+### 8.27 Chunked Cold-SVD (`9164391`), 109M Oracle-Gap Dissection (Hybrid-KL & `r = d/2`), & Phase 2A 25-Run `124m` FineWeb-Edu 10BT LR Calibration (2026-12-04)
+
+Completed three milestones preparing the Phase 2B Chinchilla FineWeb-Edu 10BT campaign: (A) chunked single-SVD cold init in `spikeflat_kl.py`, (B) 4-arm 109M 4k oracle-gap side-probe (`scratch/hybrid_kl_probe_4k.py`), and (C) complete 25-run strictly bracketed LR calibration across all 5 Paper 2 optimizers + `r = 384` transfer probes on FineWeb-Edu 10BT `dev.bin` (`sealed_test.bin` untouched).
+
+**A. Chunked Single-SVD Cold Init (`spikeflat_kl.py`, commit `9164391`):**
+- Added `_cold_init_thin_q_pair` (`chunk_elems = 8_388_608`), computing one chunked `torch.linalg.svd` per batch slice to initialize both `(ql_ext, qr_ext)` and freeing transient FP32 copies early during step-0 cold init.
+- **Verification:** `29 / 29` CPU + CUDA tests passing (`tests/test_spikeflat_kl.py` + `tests/test_train_fineweb.py`). On `1.17B GQA` (`train_fineweb.py --model-preset 1.2b_gqa`), peak VRAM dropped from `27.70 GiB → 24.57 GiB` (`-3.13 GiB`, `7.4 GiB` headroom on 32 GiB RTX 5090), cold-init wall time dropped `53s → 39s`, with `0` graph breaks and identical `dev_ce = 10.8125`.
+
+**B. 109M 4k Oracle-Gap Dissection (`seed = 206, 4k OWT, n = 1,024` paired docs; bit-identical startup `e1e1e3ec9e / e99a8608b4 / 10.937245`, `fb = 0`, `gb = 0` across all 10 arms):**
+
+| Arm | `@4000` | `FQ (3k–4k)` | `Δ vs. sf_sand_T2 (z)` | `Δ vs. full_KL (z)` | Matrix State |
+|---|---:|---:|---:|---:|---:|
+| `full_kl_shampoo_T2` *(full `d, ff` KL oracle)* | **`3.6338`** | **`3.6706`** | `-0.0132 (-17.8σ)` | `0.0000` | `1,377 MB` (`2.55×`) |
+| **`hybrid_fullD_sfWide_sand`** *(full `768` KL + SF `r=256` `ff` + sand)* | **`3.6370`** | **`3.6739`** | **`-0.0100 (-14.7σ)`** | `+0.0032 (+4.3σ)` | `955 MB` (`0.79×` SOAP) |
+| **`sf_kl_T2_r50_zeroV`** *(strict $O(d \cdot r)$, `r=384/384`, zero-`V`)* | **`3.6405`** | **`3.6774`** | **`-0.0065 (-8.8σ)`** | `+0.0068 (+9.1σ)` | **`508 MB`** (`0.94×` AdamW) |
+| `sf_sand_T2_r50` *(strict $O(d \cdot r)$, `r=384/384`, sand)* | `3.6411` | `3.6780` | `-0.0059 (-8.9σ)` | `+0.0074 (+10.3σ)` | `643 MB` (`1.19×` AdamW) |
+| `hybrid_fullD_sfWide_zeroV` *(full `768` KL + SF `r=256` `ff`, zero-`V`)* | `3.6414` | `3.6787` | `-0.0055 (-7.7σ)` | `+0.0077 (+10.8σ)` | `820 MB` (`0.68×` SOAP) |
+| `sf_sand_T2` *(strict $O(d \cdot r)$, `r=192/256`, sand)* | `3.6470` | `3.6846` | `0.0000` | `+0.0132 (+17.8σ)` | `491 MB` (`0.91×` AdamW) |
+| `muon_ref` *(Moonlight NS-5)* | `3.6481` | `3.6865` | `+0.0012 (+1.6σ)` | `+0.0144 (+17.6σ)` | `135 MB` (`0.25×` AdamW) |
+| `sf_kl_T2_zeroV` *(strict $O(d \cdot r)$, `r=192/256`, zero-`V`)* | `3.6494` | `3.6863` | `+0.0024 (+3.3σ)` | `+0.0156 (+21.2σ)` | `356 MB` (`0.66×` AdamW) |
+| `soap_unfused_fastqr10` *(Full unfused TurboSOAP)* | `3.6563` | `3.6953` | `+0.0093 (+12.4σ)` | `+0.0226 (+27.9σ)` | `1,202 MB` (`2.23×` AdamW) |
+| `adamw_ref` *(FP32 AdamW)* | `3.8181` | `3.8581` | `+0.1712 (+104.7σ)` | `+0.1844 (+107.7σ)` | `540 MB` (`1.00×` AdamW) |
+
+- **Key mechanistic conclusions:**
+  1. **Continuous Pareto dominance:** The Spike-and-Flat family forms a monotonic Memory-vs.-CE Pareto frontier (`356 → 491 → 508 → 955 → 1,377 MB`) dominating both AdamW and TurboSOAP at every memory point.
+  2. **76% of the oracle gap lives in `d_model` truncation + wide-MLP tail:** `hybrid_fullD_sfWide_sand` (`3.6370`, zero `ff×ff` matrices) recovers `-0.0100 ± 0.0007 (z = -14.69, FQ -0.0107, z = -16.36)` over `sf_sand_T2` and beats TurboSOAP (`3.6563`) by `-0.0193` at `247 MB` less state; inside the hybrid, `adam_sandwich` adds `-0.0044 ± 0.0007 (z = -6.11)` over `zeroV` (`3.6414`) specifically by rescuing the `r=256 / ff=1536` wide-MLP flat tail.
+  3. **Sub-AdamW rank-vs.-`V` tradeoff:** At `109M` (`ff = 1536`), trading the `135 MB` `V` buffer for `r = 384/384` (`sf_kl_T2_r50_zeroV`, `508 MB = 0.94×` AdamW) closes **49%** of the oracle gap (`-0.0065 ± 0.0007, z = -8.78`, `FQ -0.0072, z = -10.20`) for `+17 MB` and ties `sf_sand_T2_r50` (`z = -0.83`).
+
+**C. Phase 2A — 25-Run `124m` FineWeb-Edu 10BT `dev.bin` Strictly Bracketed LR Calibration (`train_fineweb.py`, `d=768, L=12, H=12, ff=2048`, `123,552,768` params, `bs=128` = `131k` tok/step, `2,000` steps = `262M` tok, cosine `warmup=100 → 0.1×`, `wd=0.10`, `aux_lr=1.0e-3`, `seed=206`, `n = 1,024` paired `dev.bin` windows):**
+- **Integrity audit:** `1` unique startup hash across all 25 runs (`c9d2071c77 / 583bd93414 / val0 = 10.987486`), **`0` graph breaks** across all 25 runs, **`0/0/0` fallbacks** across all 8 SpikeFlat runs (`1–3` guarded QR fallbacks on TurboSOAP @ `≥6e-3`, `4–5` on WarmShampoo), `sealed_test.bin` completely untouched.
+
+| Optimizer Family | Full Bracketed LR Sweep (`2k dev CE`, bold = minimum) | Best LR | Best `2k CE` | Best `FQ CE` | Matrix State | Peak GiB | Step ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **`SpikeFlat-KL (r=384/384, zero-V)`** | `1.6e-3: 3.4773`, **`2.4e-3: 3.4735`**, `3.6e-3: 3.4787` | **`2.4e-3`** | **`3.4735`** | **`3.5045`** | **`579 MB`** (`0.89×`) | **`14.43`** | `1278` |
+| `SpikeFlat-KL (r=384/256, sand)` | `2.4e-3: 3.4744` *(transfer check)* | `2.4e-3` | `3.4744` | `3.5052` | `687 MB` (`1.06×`) | `14.53` | `1293` |
+| `TurboSOAP (1-side FastQR10, max768)` | `1.5e-3: 3.5002`, `3.0e-3: 3.4936`, `6.0e-3: 3.4771`, **`9.0e-3: 3.4753`**, `1.2e-2: 3.4955` | **`9.0e-3`** *(flat `6–9e-3`)* | `3.4753` | `3.5141` (`3.5134@6e-3`) | `770 MB` (`1.19×`) | `14.61` | `1263–1278` |
+| `SpikeFlat-KL (r=192/256, sand)` | `1.2e-3: 3.4929`, **`2.4e-3: 3.4811`**, `3.6e-3: 3.4872`, `4.8e-3: 3.4846` | **`2.4e-3`** | `3.4811` | `3.5122` | `576 MB` (`0.89×`) | `14.42` | `1280` |
+| `Muon (Moonlight 0.2√max, NS-5)` | `1.0e-3: 3.5001`, **`2.0e-3: 3.4870`**, `4.0e-3: 3.4880`, `8.0e-3: 3.4928` | **`2.0e-3`** | `3.4870` | `3.5166` | `162 MB` (`0.25×`) | `14.02` | `1269` |
+| `WarmShampoo (graft, max768, T=5)` | `1.2e-3: 3.5199`, **`2.4e-3: 3.5191`**, `4.8e-3: 3.5362` | **`2.4e-3`** | `3.5191` | `3.5519` (`3.5504@1.2e-3`) | `918 MB` (`1.42×`) | `14.76` | `1297` |
+| `AdamW (betas=0.9, 0.95)` | `5e-4: 3.6327`, `1e-3: 3.6193`, **`1.4e-3: 3.6148`**, `2e-3: 3.6228`, `4e-3: 3.7520` | **`1.4e-3`** | `3.6148` | `3.6499` | `648 MB` (`1.00×`) | `14.49` | `1258` |
+
+- **Exact tuned-vs.-tuned paired `dev.bin` comparisons (`n = 1,024` windows):**
+  - `SpikeFlat-KL (r=384/384, zero-V, 2.4e-3)` vs. `TurboSOAP@9.0e-3`: **`-0.0018 ± 0.0008 (z = -2.38)`** / **`FQ -0.0096 ± 0.0007 (z = -13.11)`** at **`-191 MB` (`-25%`) less state**, lower peak VRAM (`14.43` vs. `14.61 GiB`), and `0` fallbacks (vs. `3`).
+  - vs. `SpikeFlat-KL (r=192/256, sand, 2.4e-3)`: **`-0.0076 ± 0.0007 (z = -10.50)`** / **`FQ -0.0078 (z = -11.15)`** for `+3 MB` state (`579` vs. `576 MB`), directly validating the Step 2 `r = d/2` transfer onto FineWeb-Edu 10BT!
+  - vs. `SpikeFlat-KL (r=384/256, sand, 2.4e-3)`: `-0.0009 ± 0.0007 (z = -1.23)` / `FQ -0.0007 (z = -1.08)` *(tie; zero-`V` saves `108 MB`)*.
+  - vs. `Muon@2.0e-3`: **`-0.0135 ± 0.0007 (z = -18.69)`** / **`FQ -0.0122 (z = -17.51)`**.
+  - vs. `WarmShampoo@2.4e-3`: **`-0.0456 ± 0.0008 (z = -59.25)`** / **`FQ -0.0474 (z = -64.03)`**.
+  - vs. `AdamW@1.4e-3`: **`-0.1414 ± 0.0010 (z = -142.21)`** / **`FQ -0.1454 (z = -145.97)`**.
+- **Critical methodological lessons for Phase 2B (`2.2B`-token Chinchilla × 3 seeds):**
+  1. **Strict LR bracketing was essential:** Because eigenbasis Adam produces `~2×` lower update RMS than Woodbury KL, `TurboSOAP`'s large-batch optimum shifted up to `7.5e-3–9.0e-3` (`-0.0183` better than `3.0e-3`!) before cliffing at `1.2e-2`. Every baseline now has a strictly bracketed interior minimum.
+  2. **Unified `SpikeFlat-KL` rank-and-`V` scaling rule across model sizes:** Allocate `r_d = min(d_model / 2, 384)` on `d_model` (capped at `384` for `d ≥ 768`, `512` at `d = 2048`), and choose `zero-V` when `r_wide / ff ≥ 0.18` (`124m`: `r=384/384, zero-V`, `0.89×` AdamW) vs. `adam_sandwich=True` + `wide_rank_cap=256` when `r_wide / ff < 0.15` (`417m` `ff=4096` & `1.2B` `ff=5504`, `0.72–0.82×` AdamW).
+  3. **Systems optimization before Phase 2B:** Eager `ModernGPT` ran `384` unfused `nn.RMSNorm` calls/step under BF16 autocast (`~1.26 s/step`, `~81 TFLOPs/s` under 8/8 load); adding `--compile-model` to `train_fineweb.py` before launching the `2.2B`-token (`16,800`-step) × 3-seed campaign will fuse RMSNorm/RoPE/SwiGLU and save substantial GPU-hours across `124m`, `417m`, and `1.2b_gqa`.
+
+
 
 
 
