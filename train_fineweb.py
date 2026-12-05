@@ -483,6 +483,131 @@ class TurboOneSidedSOAP(torch.optim.Optimizer):
                 torch.backends.cuda.matmul.allow_tf32 = prev_tf32
 
 
+class RegularFP32SOAP(torch.optim.Optimizer):
+    """Faithful published FP32 two-sided SOAP baseline (Vyas et al. 2024).
+
+    Full FP32 M, V, C, Q; exact FP32 eigh cold init; periodic FP32 Householder QR
+    subspace iteration with exact eigenvalue-descending V reordering; per-parameter
+    in-place covariance updates so 417M (4096x4096) fits cleanly in 32 GiB VRAM.
+    """
+
+    def __init__(self, params, *, lr=2.5e-3, betas=(0.95, 0.95), shampoo_beta=0.95, eps=1e-8,
+                 weight_decay=0.10, qr_freq=10, max_precond_dim=10000):
+        super().__init__(params, dict(
+            lr=lr, betas=tuple(betas), shampoo_beta=shampoo_beta, eps=eps, weight_decay=weight_decay,
+        ))
+        self.qr_freq = int(qr_freq)
+        self.max_precond_dim = int(max_precond_dim)
+        self.call = 0
+        self.last_event = None
+        self.qr_fallbacks = 0
+
+    @staticmethod
+    def _eigh_desc(c_mat: torch.Tensor) -> torch.Tensor:
+        d = c_mat.shape[0]
+        eye = torch.eye(d, device=c_mat.device, dtype=FP32)
+        try:
+            q = torch.linalg.eigh(c_mat + 1e-30 * eye)[1]
+        except RuntimeError:
+            q = torch.linalg.eigh(c_mat.double() + 1e-30 * eye.double())[1].float()
+        return q.flip(-1).contiguous()
+
+    @torch.no_grad()
+    def step(self):
+        self.call += 1
+        prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if torch.cuda.is_available() else False
+        try:
+            for g in self.param_groups:
+                b1, b2 = g['betas']
+                cb, lr, wd, eps = g['shampoo_beta'], g['lr'], g['weight_decay'], g['eps']
+                for p in g['params']:
+                    if p.grad is None:
+                        continue
+                    gf = p.grad.float()
+                    m_d, n_d = gf.shape
+                    pl = m_d <= self.max_precond_dim
+                    pr = n_d <= self.max_precond_dim
+                    s = self.state[p]
+
+                    if not s:
+                        s['step'] = 0
+                        s['m'] = torch.zeros_like(gf)
+                        s['v'] = torch.zeros_like(gf)
+                        self.last_event = 'cold'
+                        if gf.is_cuda:
+                            torch.backends.cuda.matmul.allow_tf32 = False
+                        if pl:
+                            s['cl'] = (1.0 - cb) * (gf @ gf.T)
+                            s['ql'] = self._eigh_desc(s['cl'])
+                        if pr:
+                            s['cr'] = (1.0 - cb) * (gf.T @ gf)
+                            s['qr'] = self._eigh_desc(s['cr'])
+                        if gf.is_cuda:
+                            torch.backends.cuda.matmul.allow_tf32 = prev_tf32
+                        continue
+
+                    s['step'] += 1
+                    age = int(s['step'])
+                    do_qr = (age % self.qr_freq == 0)
+                    self.last_event = 'qr' if do_qr else 'ordinary'
+
+                    m, v = s['m'], s['v']
+                    m.mul_(b1).add_(gf, alpha=1.0 - b1)
+                    if pl and pr:
+                        ql, qr = s['ql'], s['qr']
+                        gp = (ql.T @ gf) @ qr
+                        mp = (ql.T @ m) @ qr
+                    elif pl:
+                        ql = s['ql']
+                        gp = ql.T @ gf
+                        mp = ql.T @ m
+                    elif pr:
+                        qr = s['qr']
+                        gp = gf @ qr
+                        mp = m @ qr
+                    else:
+                        gp, mp = gf, m
+
+                    v.mul_(b2).addcmul_(gp, gp, value=1.0 - b2)
+                    corr = math.sqrt(1.0 - b2 ** age) / (1.0 - b1 ** age)
+                    up = (mp / (v.sqrt() + eps)) * corr
+
+                    if pl and pr:
+                        u = (ql @ up) @ qr.T
+                    elif pl:
+                        u = ql @ up
+                    elif pr:
+                        u = up @ qr.T
+                    else:
+                        u = up
+
+                    p.copy_((p.float() - lr * u).mul_(1.0 - lr * wd).to(p.dtype))
+
+                    if pl:
+                        s['cl'].addmm_(gf, gf.T, beta=cb, alpha=1.0 - cb)
+                    if pr:
+                        s['cr'].addmm_(gf.T, gf, beta=cb, alpha=1.0 - cb)
+
+                    if do_qr:
+                        if gf.is_cuda:
+                            torch.backends.cuda.matmul.allow_tf32 = False
+                        if pl:
+                            cq = s['cl'] @ s['ql']
+                            idx = (s['ql'] * cq).sum(dim=-2).argsort(descending=True)
+                            v.copy_(v.index_select(0, idx))
+                            s['ql'].copy_(torch.linalg.qr(cq.index_select(1, idx), mode='reduced').Q)
+                        if pr:
+                            cq = s['cr'] @ s['qr']
+                            idx = (s['qr'] * cq).sum(dim=-2).argsort(descending=True)
+                            v.copy_(v.index_select(1, idx))
+                            s['qr'].copy_(torch.linalg.qr(cq.index_select(1, idx), mode='reduced').Q)
+                        if gf.is_cuda:
+                            torch.backends.cuda.matmul.allow_tf32 = prev_tf32
+        finally:
+            if torch.cuda.is_available():
+                torch.backends.cuda.matmul.allow_tf32 = prev_tf32
+
+
 class WarmShampoo(torch.optim.Optimizer):
     """Self-contained Warm-Refresh BCGS2 Shampoo baseline (coupled KL or Adam-grafted)."""
 
@@ -784,6 +909,12 @@ def build_optimizer(model: ModernGPT, args: argparse.Namespace) -> SplitOpt:
                 panel_v_policy='structured', qr_v_policy='dense', bcgs2_panels=8,
                 compile_kernels=compile_k, use_cudagraphs=False,
             )
+    elif args.optimizer == 'regular_soap':
+        m_opt = RegularFP32SOAP(
+            mat_groups, lr=args.matrix_lr, betas=(args.beta1, args.beta2),
+            shampoo_beta=args.shampoo_beta, eps=1e-8, weight_decay=args.weight_decay,
+            qr_freq=args.soap_qr_freq, max_precond_dim=args.soap_max_precond_dim,
+        )
     elif args.optimizer == 'shampoo':
         m_opt = WarmShampoo(
             mat_groups, lr=args.matrix_lr, betas=(args.beta1, args.beta2),
@@ -866,7 +997,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument('--run-name', type=str, required=True)
     ap.add_argument('--seed', type=int, default=206)
 
-    ap.add_argument('--optimizer', choices=('adamw', 'muon', 'turbosoap', 'shampoo', 'spikeflat_kl'), required=True)
+    ap.add_argument('--optimizer', choices=('adamw', 'muon', 'turbosoap', 'regular_soap', 'shampoo', 'spikeflat_kl'), required=True)
     ap.add_argument('--shampoo-variant', choices=('graft', 'kl'), default='graft')
     ap.add_argument('--shampoo-refresh-freq', type=int, default=5)
     ap.add_argument('--matrix-lr', type=float, required=True)

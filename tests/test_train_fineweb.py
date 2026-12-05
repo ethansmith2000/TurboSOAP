@@ -56,13 +56,15 @@ def test_fineweb_memmap_deterministic_and_real_10bt_readable(tmp_path):
         assert sample.shape == (2, 1025) and sample.max() < 50257
 
 
-@pytest.mark.parametrize('opt_name', ['adamw', 'muon', 'turbosoap', 'shampoo', 'spikeflat_kl'])
+@pytest.mark.parametrize('opt_name', ['adamw', 'muon', 'turbosoap', 'regular_soap', 'shampoo', 'spikeflat_kl'])
 def test_all_optimizers_end_to_end_cpu_and_sealed_eval(tmp_path, opt_name):
     data_dir = _make_fake_fineweb(tmp_path / 'data', n_tokens=4096)
     out_dir = tmp_path / f'out_{opt_name}'
     extra = []
     if opt_name == 'turbosoap':
         extra = ['--soap-mode', 'one_sided', '--soap-max-precond-dim', '32', '--soap-qr-freq', '2']
+    elif opt_name == 'regular_soap':
+        extra = ['--soap-max-precond-dim', '10000', '--soap-qr-freq', '2']
     elif opt_name == 'shampoo':
         extra = ['--shampoo-variant', 'graft', '--soap-max-precond-dim', '32', '--shampoo-refresh-freq', '2']
     elif opt_name == 'spikeflat_kl':
