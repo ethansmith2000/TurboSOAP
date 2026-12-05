@@ -1,0 +1,8 @@
+{
+  "run_name": "sf_r384_zeroV_lr1.6e-3_s206",
+  "split": "sealed_test",
+  "step": 16800,
+  "ce": 3.0386176109313965,
+  "ppl": 20.87636402112193,
+  "n_windows": 4096
+}

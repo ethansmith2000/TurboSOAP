@@ -1,0 +1,8 @@
+{
+  "run_name": "muon_s208",
+  "split": "sealed_test",
+  "step": 16800,
+  "ce": 3.0447094440460205,
+  "ppl": 21.003927499996767,
+  "n_windows": 4096
+}

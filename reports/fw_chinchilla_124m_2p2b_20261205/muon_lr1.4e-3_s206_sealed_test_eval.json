@@ -1,0 +1,8 @@
+{
+  "run_name": "muon_lr1.4e-3_s206",
+  "split": "sealed_test",
+  "step": 16800,
+  "ce": 3.0446648597717285,
+  "ppl": 21.002991076006946,
+  "n_windows": 4096
+}

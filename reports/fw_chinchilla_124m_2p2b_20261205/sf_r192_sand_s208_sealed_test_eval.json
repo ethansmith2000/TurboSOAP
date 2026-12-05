@@ -1,0 +1,8 @@
+{
+  "run_name": "sf_r192_sand_s208",
+  "split": "sealed_test",
+  "step": 16800,
+  "ce": 3.0455126762390137,
+  "ppl": 21.020805308236085,
+  "n_windows": 4096
+}

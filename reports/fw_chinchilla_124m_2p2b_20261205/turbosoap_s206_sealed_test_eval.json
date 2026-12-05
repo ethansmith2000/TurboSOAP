@@ -1,0 +1,8 @@
+{
+  "run_name": "turbosoap_s206",
+  "split": "sealed_test",
+  "step": 16800,
+  "ce": 3.086791515350342,
+  "ppl": 21.9066778576767,
+  "n_windows": 4096
+}

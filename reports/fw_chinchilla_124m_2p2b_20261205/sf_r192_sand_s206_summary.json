@@ -1,0 +1,108 @@
+{
+  "run_name": "sf_r192_sand_s206",
+  "optimizer": "spikeflat_kl",
+  "model_config": {
+    "dim": 768,
+    "depth": 12,
+    "heads": 12,
+    "kv_heads": 12,
+    "ff_dim": 2048,
+    "vocab_size": 50257,
+    "max_seq_len": 1024,
+    "tie_embeddings": true
+  },
+  "model_params": 123552768,
+  "world_size": 1,
+  "seed": 206,
+  "steps": 16800,
+  "tokens_total": 2202009600,
+  "matrix_lr": 0.0024,
+  "aux_lr": 0.001,
+  "weight_decay": 0.1,
+  "schedule": "cosine",
+  "compile_model": true,
+  "initial_parameters_sha256": "c9d2071c775e7221cef9568588c0150e7d8a58918506360ce3e4e88af773f439",
+  "initial_gradient_sha256": "4c967933b28c62f24c49a5162b07076c63bce00171f34134964ceb8339c15ffb",
+  "initial_loss": 10.993370056152344,
+  "validations": [
+    {
+      "step": 0,
+      "ce": 10.987485885620117,
+      "elapsed_s": 9.197342752013355
+    },
+    {
+      "step": 2000,
+      "ce": 3.591592788696289,
+      "elapsed_s": 1956.1699166530743
+    },
+    {
+      "step": 4000,
+      "ce": 3.423889636993408,
+      "elapsed_s": 3895.8904654020444
+    },
+    {
+      "step": 6000,
+      "ce": 3.339345693588257,
+      "elapsed_s": 5837.725463165902
+    },
+    {
+      "step": 8000,
+      "ce": 3.2744767665863037,
+      "elapsed_s": 7778.236813761294
+    },
+    {
+      "step": 10000,
+      "ce": 3.2141823768615723,
+      "elapsed_s": 9717.392530762125
+    },
+    {
+      "step": 12000,
+      "ce": 3.161273956298828,
+      "elapsed_s": 11657.624743236229
+    },
+    {
+      "step": 12600,
+      "ce": 3.146704912185669,
+      "elapsed_s": 12242.1254672762
+    },
+    {
+      "step": 14000,
+      "ce": 3.1169729232788086,
+      "elapsed_s": 13600.230408391915
+    },
+    {
+      "step": 14280,
+      "ce": 3.111522674560547,
+      "elapsed_s": 13874.794985108078
+    },
+    {
+      "step": 15540,
+      "ce": 3.0923285484313965,
+      "elapsed_s": 15097.998892499134
+    },
+    {
+      "step": 16000,
+      "ce": 3.0875651836395264,
+      "elapsed_s": 15547.186759231146
+    },
+    {
+      "step": 16800,
+      "ce": 3.0810799598693848,
+      "elapsed_s": 16325.00769754406
+    }
+  ],
+  "final_dev_ce": 3.0810799598693848,
+  "final_quarter_dev_ce": 3.1060290336608887,
+  "steady_step_ms": 968.2873037732643,
+  "steady_opt_ms": 21.52751034699673,
+  "matrix_state_mb": 575.5706520080566,
+  "aux_state_mb": 294.6330032348633,
+  "peak_mem_gib": 11.11550760269165,
+  "fallbacks": {
+    "proc": 0,
+    "qr": 0,
+    "refresh": 0
+  },
+  "graph_breaks": 0,
+  "wall_s": 16327.306894565001
+}

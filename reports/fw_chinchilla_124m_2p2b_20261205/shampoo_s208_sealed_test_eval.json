@@ -1,0 +1,8 @@
+{
+  "run_name": "shampoo_s208",
+  "split": "sealed_test",
+  "step": 16800,
+  "ce": 3.05332612991333,
+  "ppl": 21.18569373186875,
+  "n_windows": 4096
+}

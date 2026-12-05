@@ -1655,6 +1655,49 @@ Completed three milestones preparing the Phase 2B Chinchilla FineWeb-Edu 10BT ca
   2. **Unified `SpikeFlat-KL` rank-and-`V` scaling rule across model sizes:** Allocate `r_d = min(d_model / 2, 384)` on `d_model` (capped at `384` for `d ≥ 768`, `512` at `d = 2048`), and choose `zero-V` when `r_wide / ff ≥ 0.18` (`124m`: `r=384/384, zero-V`, `0.89×` AdamW) vs. `adam_sandwich=True` + `wide_rank_cap=256` when `r_wide / ff < 0.15` (`417m` `ff=4096` & `1.2B` `ff=5504`, `0.72–0.82×` AdamW).
   3. **Systems optimization before Phase 2B:** Eager `ModernGPT` ran `384` unfused `nn.RMSNorm` calls/step under BF16 autocast (`~1.26 s/step`, `~81 TFLOPs/s` under 8/8 load); adding `--compile-model` to `train_fineweb.py` before launching the `2.2B`-token (`16,800`-step) × 3-seed campaign will fuse RMSNorm/RoPE/SwiGLU and save substantial GPU-hours across `124m`, `417m`, and `1.2b_gqa`.
 
+---
+
+### 8.28 Phase 2B Complete — `124m` FineWeb-Edu 10BT Chinchilla (`2.202B` Tokens × 3 Seeds) & Single-Pass `sealed_test.bin` Evaluation (2026-12-05)
+
+Completed the full **23-run `124m` FineWeb-Edu 10BT Chinchilla (`2.202B` tokens = `16,800` steps × `bs = 128` = `131,072` tok/step)** campaign (`18` core 3-seed × 6-arm runs across `seeds = {206, 207, 208}` plus `5` explicit `16.8k`-step long-horizon LR-floor verification runs on `seed = 206`), archived raw paired JSON/NPZ artifacts under [reports/fw_chinchilla_124m_2p2b_20261205/](reports/fw_chinchilla_124m_2p2b_20261205/), and ran a single post-hoc `--eval-only --eval-sealed-test` evaluation over `4,096` windows/checkpoint (`4.19M` tokens/ckpt; **`n = 12,288` pooled paired sealed-test windows = `12.6M` tokens**).
+
+**A. `--compile-model` Speedup (`train_fineweb.py`, commit `43f486a`):**
+- Added `--compile-model` (and guarded `WarmShampoo` identity allocations), cutting `124m` step time from `1,280 ms → 931–970 ms` (`1.32–1.37×` speedup, `~4.4–4.5h` per `2.202B`-token run on 1× RTX 5090) and peak VRAM from `14.43 → 11.12 GiB` (`-3.31 GiB`), with `0` graph breaks and exact checkpoint `--eval-only` parity (`8.2275 == 8.2275`).
+
+**B. Integrity Audit (All 23 Runs):**
+- **Bit-identical startup hashes per seed across all runs of that seed:**
+  - `seed = 206`: `init = c9d2071c77 / g1 = 4c967933b2 / val0 = 10.987486`
+  - `seed = 207`: `init = 9eec0662d7 / g1 = e74e650dfb / val0 = 10.976067`
+  - `seed = 208`: `init = 4855358e49 / g1 = 82f3d5a013 / val0 = 10.970045`
+- **`0 / 23` Dynamo graph breaks** across the entire campaign; **`0 / 0 / 0` fallbacks** across all SpikeFlat-KL runs (`0/6/0` QR fallbacks on WarmShampoo across 3 seeds, `0/4/0` on over-hot `turbosoap@7.5e-3`).
+
+**C. Headline Pooled 3-Seed `sealed_test.bin` (`n = 12,288` Paired Windows) & `dev.bin` (`n = 3,072` Paired Windows) Results (`124m`, `2.202B` tok, `wd = 0.10`, `aux_lr = 1.0e-3`, cosine `warmup = 400 → 0.1×`):**
+
+| Optimizer (`3` seeds × `2.202B` tok) | **`sealed_test` CE (`PPL`)** `[s206 / s207 / s208]` | `sf384` vs. Arm on `sealed_test` (`z`) | `dev` CE (`z`) | `FQ` CE (`z`) | Matrix State | Peak GiB | Step ms | Fallbacks |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| **`sf_r384_zeroV`** (`2.4e-3`) | **`3.0400` (`20.91`)** `[3.0388 / 3.0419 / 3.0393]` | `0.0000` | **`3.0726`** (`0.00`) | **`3.0972`** (`0.00`) | **`579 MB`** (`0.89×`) | **`11.12`** | `968.6` | **`0/0/0`** |
+| `turbosoap_lr2.5e-3` *(1-side FastQR10)* | `3.0412` (`20.93`) `[3.0416 / 3.0419 / 3.0400]` | **`-0.0012 ± 0.0002 (-5.41σ)`** | `3.0739` (`-3.23σ`) | `3.0994` (`-5.60σ`) | `770 MB` (`1.19×`) | `11.30` | `962.1` | `0/0/0` |
+| `muon` *(Moonlight NS-5, `2.0e-3`)* | `3.0453` (`21.02`) `[3.0450 / 3.0461 / 3.0447]` | **`-0.0053 ± 0.0002 (-24.46σ)`** | `3.0778` (`-12.24σ`) | `3.1006` (`-8.63σ`) | `162 MB` (`0.25×`) | `10.71` | `951.7` | `0/0/0` |
+| `sf_r192_sand` (`2.4e-3`) | `3.0477` (`21.07`) `[3.0485 / 3.0490 / 3.0455]` | `-0.0077 ± 0.0002 (-35.55σ)` | `3.0800` (`-17.83σ`) | `3.1048` (`-19.72σ`) | `576 MB` (`0.89×`) | `11.12` | `964.7` | `0/0/0` |
+| `shampoo` *(WarmShampoo graft, `2.0e-3`)* | `3.0564` (`21.25`) `[3.0581 / 3.0579 / 3.0533]` | **`-0.0165 ± 0.0002 (-74.69σ)`** | `3.0888` (`-37.21σ`) | `3.1121` (`-37.04σ`) | `918 MB` (`1.42×`) | `11.45` | `973.0` | `0/6/0` |
+| `adamw` *(FP32 fused, `1.4e-3`)* | `3.0897` (`21.97`) `[3.0916 / 3.0877 / 3.0897]` | **`-0.0497 ± 0.0003 (-194.36σ)`** | `3.1216` (`-102.88σ`) | `3.1427` (`-103.92σ`) | `648 MB` (`1.00×`) | `11.19` | `942.5` | `0/0/0` |
+
+- **Per-seed `sealed_test` paired `z`-scores (`sf_r384_zeroV` vs. baseline, `n = 4,096` windows/seed):**
+  - vs. `turbosoap_lr2.5e-3`: `s206: -0.0028 (-7.36σ)` | `s207: +0.0000 (+0.01σ)` | `s208: -0.0008 (-2.00σ)` *(wins 2/3, ties 1/3; pooled `-5.41σ` at `-191 MB` less state and `-0.18 GiB` lower peak VRAM)*.
+  - vs. `muon`: `s206: -0.0062 (-16.53σ)` | `s207: -0.0042 (-11.47σ)` | `s208: -0.0055 (-14.35σ)` *(wins **3/3** seeds!)*.
+  - vs. `shampoo`: `s206: -0.0193 (-50.43σ)` | `s207: -0.0160 (-42.21σ)` | `s208: -0.0141 (-37.15σ)` *(wins **3/3** seeds!)*.
+  - vs. `adamw`: `s206: -0.0527 (-115.44σ)` | `s207: -0.0458 (-107.26σ)` | `s208: -0.0504 (-115.57σ)` *(wins **3/3** seeds!)*.
+- **Speedup to match AdamW's final `2.202B`-token `dev` CE (`3.1216`):** `sf_r384_zeroV` crosses at step `~13,357` (`1.751B` tok) = **`1.258×` token speedup & `1.224×` wall-clock speedup** over AdamW while using **`11%` less optimizer state** (`579` vs. `648 MB`) and **lower peak VRAM** (`11.12` vs. `11.19 GiB`)!
+
+**D. Long-Horizon (`16.8k`-Step) LR-Floor Verification (`seed = 206`, `n = 4,096` `sealed_test` windows):**
+- Extending horizon `8.4×` (`2k → 16.8k` steps) at fixed decoupled `wd = 0.10` caused `TurboSOAP`'s short-horizon LR (`7.5e-3`) to over-decay (`sealed_test = 3.0868`), shifting TurboSOAP's `16.8k`-step optimum down to a flat plateau across `1.5e-3–2.5e-3`. Checking all three top families at lower LRs confirmed every top optimizer sat on its exact `16.8k`-step floor:
+  - **`sf_r384_zeroV`:** `1.6e-3 → 3.0386` (`PPL 20.88`, `dev 3.0716`, `FQ 3.0934`) vs. `2.4e-3 → 3.0388` (`PPL 20.88`, `z = -0.61` tie).
+  - **`turbosoap`:** `1.5e-3 → 3.0417` (`PPL 20.94`, `dev 3.0740`) vs. `2.5e-3 → 3.0416` (`PPL 20.94`, `dev 3.0740`) vs. `4.0e-3 → 3.0530` vs. `7.5e-3 → 3.0868`.
+  - **`muon`:** `1.4e-3 → 3.0447` (`PPL 21.00`, `dev 3.0781`) vs. `2.0e-3 → 3.0450` (`PPL 21.01`, `dev 3.0780`).
+  - **Best-vs.-best on `seed = 206` (`sealed_test`):** `sf_r384_zeroV@1.6e-3` beats `turbosoap@2.5e-3` by **`-0.0030 (-7.73σ)`**, `turbosoap@1.5e-3` by **`-0.0031 (-8.07σ)`**, `muon@1.4e-3` by **`-0.0060 (-16.40σ)`**, and `muon@2.0e-3` by **`-0.0064 (-17.59σ)`**.
+- **Takeaway for Phase 2C (`417M` FineWeb-Edu) & Phase 2D (`1.2B GQA`):** When running `417M` / `1.2B GQA` over long horizons with `wd = 0.10`, keep `lr` calibrated against the horizon `lr·wd·T` timescale (`~1.5e-3–2.5e-3` for `TurboSOAP`, `~1.5e-3–2.0e-3` for `SpikeFlat-KL`), and switch `SpikeFlat-KL` to `adam_sandwich=True, wide_rank_cap=256` where `r_wide / ff < 0.15` (`ff = 4096, 5504`).
+
+
 
 
 

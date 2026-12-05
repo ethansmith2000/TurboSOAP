@@ -1,0 +1,8 @@
+{
+  "run_name": "adamw_s207",
+  "split": "sealed_test",
+  "step": 16800,
+  "ce": 3.0876712799072266,
+  "ppl": 21.92595905662909,
+  "n_windows": 4096
+}

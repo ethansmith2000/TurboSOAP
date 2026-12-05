@@ -1,0 +1,8 @@
+{
+  "run_name": "turbosoap_lr2.5e-3_s207",
+  "split": "sealed_test",
+  "step": 16800,
+  "ce": 3.041875123977661,
+  "ppl": 20.94447993328186,
+  "n_windows": 4096
+}

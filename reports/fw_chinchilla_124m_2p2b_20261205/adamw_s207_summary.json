@@ -1,0 +1,108 @@
+{
+  "run_name": "adamw_s207",
+  "optimizer": "adamw",
+  "model_config": {
+    "dim": 768,
+    "depth": 12,
+    "heads": 12,
+    "kv_heads": 12,
+    "ff_dim": 2048,
+    "vocab_size": 50257,
+    "max_seq_len": 1024,
+    "tie_embeddings": true
+  },
+  "model_params": 123552768,
+  "world_size": 1,
+  "seed": 207,
+  "steps": 16800,
+  "tokens_total": 2202009600,
+  "matrix_lr": 0.0014,
+  "aux_lr": 0.001,
+  "weight_decay": 0.1,
+  "schedule": "cosine",
+  "compile_model": true,
+  "initial_parameters_sha256": "9eec0662d789c120128bce31a5515860fa53150bb9fe0ca129ffbfd8729b0b88",
+  "initial_gradient_sha256": "e74e650dfb8c68bf00056b66df70ff17c0b4e816f700d9a919e9ba6485c2cc4c",
+  "initial_loss": 10.977743148803711,
+  "validations": [
+    {
+      "step": 0,
+      "ce": 10.976066589355469,
+      "elapsed_s": 9.786798533052206
+    },
+    {
+      "step": 2000,
+      "ce": 3.68084716796875,
+      "elapsed_s": 1907.764907632023
+    },
+    {
+      "step": 4000,
+      "ce": 3.4669246673583984,
+      "elapsed_s": 3805.2006776197813
+    },
+    {
+      "step": 6000,
+      "ce": 3.3671436309814453,
+      "elapsed_s": 5702.002214286942
+    },
+    {
+      "step": 8000,
+      "ce": 3.296652317047119,
+      "elapsed_s": 7599.075586169027
+    },
+    {
+      "step": 10000,
+      "ce": 3.237936496734619,
+      "elapsed_s": 9495.993112541735
+    },
+    {
+      "step": 12000,
+      "ce": 3.188546657562256,
+      "elapsed_s": 11393.328819188755
+    },
+    {
+      "step": 12600,
+      "ce": 3.175856590270996,
+      "elapsed_s": 11964.955100433901
+    },
+    {
+      "step": 14000,
+      "ce": 3.14955997467041,
+      "elapsed_s": 13293.819289524108
+    },
+    {
+      "step": 14280,
+      "ce": 3.1452949047088623,
+      "elapsed_s": 13562.459534856956
+    },
+    {
+      "step": 15540,
+      "ce": 3.1299238204956055,
+      "elapsed_s": 14758.936426804867
+    },
+    {
+      "step": 16000,
+      "ce": 3.125886917114258,
+      "elapsed_s": 15197.994129567873
+    },
+    {
+      "step": 16800,
+      "ce": 3.119708299636841,
+      "elapsed_s": 15958.994598876685
+    }
+  ],
+  "final_dev_ce": 3.119708299636841,
+  "final_quarter_dev_ce": 3.141038417816162,
+  "steady_step_ms": 946.8429392300197,
+  "steady_opt_ms": 2.812273400382693,
+  "matrix_state_mb": 648.0003204345703,
+  "aux_state_mb": 294.6330032348633,
+  "peak_mem_gib": 11.186270713806152,
+  "fallbacks": {
+    "proc": 0,
+    "qr": 0,
+    "refresh": 0
+  },
+  "graph_breaks": 0,
+  "wall_s": 15960.821978515014
+}
