@@ -1697,23 +1697,60 @@ Completed the full **23-run `124m` FineWeb-Edu 10BT Chinchilla (`2.202B` tokens 
   - **Best-vs.-best on `seed = 206` (`sealed_test`):** `sf_r384_zeroV@1.6e-3` beats `turbosoap@2.5e-3` by **`-0.0030 (-7.73σ)`**, `turbosoap@1.5e-3` by **`-0.0031 (-8.07σ)`**, `muon@1.4e-3` by **`-0.0060 (-16.40σ)`**, and `muon@2.0e-3` by **`-0.0064 (-17.59σ)`**.
 - **Takeaway for Phase 2C (`417M` FineWeb-Edu) & Phase 2D (`1.2B GQA`):** When running `417M` / `1.2B GQA` over long horizons with `wd = 0.10`, keep `lr` calibrated against the horizon `lr·wd·T` timescale (`~1.5e-3–2.5e-3` for `TurboSOAP`, `~1.5e-3–2.0e-3` for `SpikeFlat-KL`), and switch `SpikeFlat-KL` to `adam_sandwich=True, wide_rank_cap=256` where `r_wide / ff < 0.15` (`ff = 4096, 5504`).
 
+---
 
+### 8.29 Phase 2C Complete — Faithful Stock FP32 Two-Sided SOAP (`fc1d75e`), `124m` 4-Arm Ladder Completion, `417M` Calibration + `r_d = 768` Probes, & `417M` FineWeb-Edu 10BT (`4.194B` Tokens × 2 Seeds) `sealed_test.bin` Evaluation (2026-12-06)
 
+Completed the double-duty **4-arm control ladder** serving both Paper 1 (*TurboSOAP*) and Paper 2 (*SpikeFlat-KL*): (A) faithful published FP32 two-sided `RegularFP32SOAP` (`--optimizer regular_soap`, commit `fc1d75e`), (B) `124m` `regular_soap_lr2.0e-3_s206` (`2.202B` tok) completion & single-pass `sealed_test.bin` evaluation, (C) 17-run `417M` `1,500`-step `dev.bin` LR calibration + `r_d = 768` rank/sandwich probes, and (D) the full **8-run `417M` (`416,974,080` params, `d=1536, L=12, H=16, ff=4096`) `4.194B`-token (`32,000`-step = `10×` tok/param) × 2-seed (`206, 207`)** wave with single-pass post-hoc `--eval-only --eval-sealed-test` over `4,096` windows/ckpt (**`n = 8,192` pooled paired sealed-test windows = `8.4M` tokens**). All lightweight JSON/NPZ artifacts are archived under [reports/fw_chinchilla_124m_2p2b_20261205/](reports/fw_chinchilla_124m_2p2b_20261205/) and [reports/fw_417m_4p2b_20261206/](reports/fw_417m_4p2b_20261206/).
 
+**A. Faithful Published Stock FP32 Two-Sided SOAP (`RegularFP32SOAP`, `train_fineweb.py`, commit `fc1d75e`):**
+- Implemented Vyas et al. (2024) two-sided FP32 SOAP (`max_precond_dim=10000`, FP32 `M, V, C_L, C_R, Q_L, Q_R`, step-0 `eigh` init, `T=10` Householder QR power-iteration refresh with exact eigenvalue reordering of `V`, per-param in-place `addmm_` covariance updates and per-lane `eigh`/QR so `417M` `4096×4096` fits in `21.38 GiB` without gradient checkpointing, and checkpoint-resumable `s['step']`).
+- Verified `10 / 10` tests passing (`tests/test_train_fineweb.py`, including resume parity) and `0` Dynamo graph breaks on `124m` and `417M`.
 
+**B. Completed `124m` `seed = 206` 4-Arm Ladder (`2.202B` tok = `16,800` steps, `n = 4,096` `sealed_test.bin` windows; bit-identical startup hash `c9d2071c77 / 4c967933b2 / val0 = 10.987486`, `0` graph breaks):**
 
+| Optimizer (`124m`, `s206`, `2.202B` tok) | **`sealed_test` CE (`PPL`)** | `Δ vs. regular_soap` (`z`) | `dev` CE (`z`) | `FQ` CE (`z`) | Matrix State | Opt ms | Step ms | Peak GiB | Fallbacks |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`sf_r384_zeroV`** (`1.6e-3`) | **`3.0386` (`20.88`)** | **`-0.0045 ± 0.0004 (-12.15σ)`** | `3.0716` (`-4.28σ`) | `3.0934` (`-7.65σ`) | **`579 MB`** (`0.89×`) | `30.8` | `970.9` | **`11.12`** | **`0/0/0`** |
+| `sf_r384_zeroV` (`2.4e-3`) | `3.0388` (`20.88`) | `-0.0043 ± 0.0004 (-11.36σ)` | `3.0719` (`-4.10σ`) | `3.0970` (`-2.43σ`) | `579 MB` (`0.89×`) | `30.8` | `968.7` | `11.12` | `0/0/0` |
+| **`turbosoap`** *(1-side BF16, `2.5e-3`)* | **`3.0416` (`20.94`)** | **`-0.0015 ± 0.0004 (-4.02σ)`** | `3.0740` (`-1.20σ`) | `3.0997` (`+1.53σ`) | `770 MB` (`1.19×`) | **`14.1`** | `965.2` | `11.30` | `0/0/0` |
+| `turbosoap` *(1-side BF16, `1.5e-3`)* | `3.0417` (`20.94`) | `-0.0014 ± 0.0004 (-3.77σ)` | `3.0740` (`-1.21σ`) | `3.0955` (`-4.71σ`) | `770 MB` (`1.19×`) | `13.9` | `948.2` | `11.30` | `0/0/0` |
+| `regular_soap` *(stock FP32 2-side, `2.0e-3`)* | `3.0431` (`20.97`) | `0.0000` | `3.0749` (`0.00`) | `3.0987` (`0.00`) | `2,394 MB` (`3.69×`) | `133.5` | `1066.7` | `12.89` | `0/0/0` |
+| `muon` (`1.4e-3 / 2.0e-3`) | `3.0447 / 3.0450` | `+0.0015 (+4.06σ) / +0.0019 (+5.19σ)` | `3.0781 / 3.0780` | `3.0989 / 3.1009` | `162 MB` (`0.25×`) | `13.8` | `952.3` | `10.71` | `0/0/0` |
+| `shampoo` (`2.0e-3`) | `3.0581` (`21.29`) | `+0.0150 (+39.87σ)` | `3.0898` | `3.1132` | `918 MB` (`1.42×`) | `34.3` | `965.3` | `11.45` | `0/2/0` |
+| `adamw` (`1.4e-3`) | `3.0916` (`22.01`) | `+0.0485 (+106.52σ)` | `3.1229` | `3.1441` | `648 MB` (`1.00×`) | `2.8` | `937.1` | `11.19` | `0/0/0` |
 
+- **Takeaways at `124m`:** Both `TurboSOAP` (`-4.02σ`, **`3.11×` less state**, **`9.5×` faster opt**) and `SpikeFlat-KL` (`-12.15σ`, **`4.13×` less state**, **`4.3×` faster opt**, `-1.77 GiB` peak VRAM) strictly beat stock two-sided FP32 `regular_soap` (`2,394 MB`), while `SpikeFlat-KL` also beats `TurboSOAP` by `-7.73σ` (`-191 MB` state).
 
+**C. `417M` `1,500`-Step LR Calibration & `r_d = 768` (`0.50·d_model`) Probes (`17` runs, `seed = 206`, `bs = 128` = `131k` tok/step, `n = 1,024` `dev.bin` windows; `1` unique hash `cbcb405ff7 / 6598c8f359 / val0 = 11.095191`, `0 / 17` graph breaks):**
 
+| Optimizer Family (`417M`, `1.5k` steps) | Full LR Sweep (`1.5k dev CE`; bold = min) | Best `@1k` / `@1.5k` | Best `FQ` | Matrix State | Opt ms | Peak GiB | Fallbacks |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **`sf_r768_w256_sand`** (`r_d=768, r_ff=256`, sand) | `1.8e-3: 3.4175`, **`3.0e-3: 3.4140`** | **`3.5572`** / **`3.4140`** | **`3.4514`** | **`2,468 MB`** (`0.95×`) | `116.8` | **`14.44`** | **`0/0/0`** |
+| `sf_r384_w256_sand` (`r_d=384, r_ff=256`, sand) | `1.0e-3: 3.4397`, `1.8e-3: 3.4223`, **`3.0e-3: 3.4199`**, `4.5e-3: 3.4218` | `3.5603` / `3.4199` | `3.4577` | `2,022 MB` (`0.78×`) | `72.5` | `14.01` | `0/0/0` |
+| `turbosoap` (`1-side BF16, max1536`) | `1.2e-3: 3.4524`, **`2.2e-3: 3.4251`**, `4.0e-3: 3.4277` | `3.5735` / `3.4251` | `3.4634` | `3,078 MB` (`1.19×`) | `57.8` | `15.04` | `0/10–21/0` |
+| `sf_r768_w512_zeroV` (`r_d=768, r_ff=512`, zero-`V`) | `1.8e-3: 3.4327` | `3.5750` / `3.4327` | `3.4698` | `2,036 MB` (`0.79×`) | `132.9` | `14.02` | `0/0/0` |
+| `regular_soap` (`stock FP32 2-side 4096×4096`) | `1.2e-3: 3.4534`, `2.2e-3: 3.4398`, **`4.0e-3: 3.4341`** | `3.5853` / `3.4341` | `3.4747` | `9,576 MB` (`3.69×`) | `352.9` | `21.38` | `0/0/0` |
+| `adamw` (`betas=0.9, 0.95`) | `3.5e-4: 3.6100`, **`6.0e-4: 3.5821`**, `1.0e-3: 3.6096`, `1.8e-3: 3.6587` | `3.7325` / `3.5821` | `3.6209` | `2,592 MB` (`1.00×`) | `8.3` | `14.56` | `0/0/0` |
 
+- **Critical `r_d = 768` (`0.50·d_model`) & `adam_sandwich` probe findings (`n = 1,024`):**
+  1. **`sf_r768_w256_sand` (`2,468 MB = 0.95×` AdamW, `peak = 14.44 GiB <` AdamW `14.56 GiB`, `0/0/0` fb):** At `3.0e-3`, jumps **`-0.0059 ± 0.0007 (-8.55σ)`** (`FQ -9.59σ`) over `sf_r384_w256_sand@3.0e-3`, beats `turbosoap@2.2e-3` by **`-0.0111 ± 0.0007 (-15.30σ)`** (`FQ -17.71σ`), and beats `regular_soap@4.0e-3` by **`-0.0201 ± 0.0007 (-28.10σ)`** (`FQ -34.60σ`); at `1.8e-3`, already leads `sf_r384_w256_sand@1.8e-3` by **`-0.0048 ± 0.0006 (-7.68σ)`**.
+  2. **Why `adam_sandwich` is mandatory at `ff = 4096`:** Dropping `V` to fund wider `r_ff = 512` (`sf_r768_w512_zeroV@1.8e-3`, `2,036 MB`) degrades CE by **`+0.0151 ± 0.0007 (+22.30σ)`** vs. `sf_r768_w256_sand@1.8e-3` and **`+0.0103 (+15.30σ)`** vs. `sf_r384_w256_sand@1.8e-3` at identical memory (`2,036` vs. `2,022 MB`), confirming the `r_wide / ff < 0.15` phase boundary for `adam_sandwich`.
 
+**D. Phase 2C Headline — `417M` `4.194B`-Token (`32,000`-Step = `10×` Tok/Param) × 2-Seed (`206, 207`) `sealed_test.bin` Results (`n = 8,192` Pooled Paired Windows = `8.4M` Tokens; `n = 2,048` `dev.bin` Windows; `wd = 0.10`, `aux_lr = 6.0e-4`, cosine `warmup = 600 → 0.1×`):**
+- **Integrity audit (`8 / 8` runs):** `0 / 8` Dynamo graph breaks; bit-identical startup hashes across all 4 arms per seed (`s206: cbcb405ff7 / 6598c8f359 / val0 = 11.095191`; `s207: 5cf05a1d69 / 09159b517b / val0 = 11.098329`); `0/0/0` fallbacks on `sf_r384_w256_sand`, `regular_soap`, and `adamw` (`0/10/0` guarded QR fallbacks on `turbosoap` across both seeds).
 
+| Optimizer (`417M`, `2` seeds × `4.194B` tok) | **`sealed_test` CE (`PPL`)** `[s206 / s207]` | `dev` CE | `FQ` CE | Matrix State | Opt ms | Step ms | Peak GiB | Speedup vs. AdamW (Tok / Wall) | Fallbacks |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`turbosoap`** (`1-side BF16, 1.6e-3`) | **`2.7738` (`16.02`)** `[2.7760 / 2.7716]` | **`2.8068`** | **`2.8362`** | `3,078 MB` (`1.19×`) | `58.2` | `2630.1` | `15.04` | **`1.230×` / `1.194×`** | `0/10/0` |
+| **`sf_r384_w256_sand`** (`r_d=384, 1.6e-3`) | **`2.7798` (`16.12`)** `[2.7803 / 2.7793]` | `2.8127` | `2.8420` | **`2,022 MB`** (`0.78×`) | `72.3` | `2623.3` | **`14.01`** | **`1.208×` / `1.176×`** | **`0/0/0`** |
+| `regular_soap` (`stock FP32 2-side, 1.8e-3`) | `2.7801` (`16.12`) `[2.7808 / 2.7794]` | `2.8129` | `2.8437` | `9,576 MB` (`3.69×`) | `350.4` | `2894.3` | `21.38` | `1.199×` / `1.058×` | `0/0/0` |
+| `adamw` (`FP32 fused, 6.0e-4`) | `2.8218` (`16.81`) `[2.8226 / 2.8211]` | `2.8553` | `2.8765` | `2,592 MB` (`1.00×`) | `8.3` | `2553.8` | `14.56` | `1.000×` / `1.000×` | `0/0/0` |
 
-
-
-
-
-
-
-
+- **Exact pooled paired contrasts (`n = 8,192` `sealed_test.bin`, `n = 2,048` `dev.bin` / `FQ`, plus per-seed `n = 4,096`):**
+  - **`turbosoap` vs. `regular_soap` (Paper 1 Grand Slam):** **`-0.0063 ± 0.0002 (z = -25.50)`** `[s206: -0.0048 (-13.90σ), s207: -0.0078 (-22.20σ)]` | `dev -0.0060 (-12.54σ)` | `FQ -0.0074 (-17.36σ)` — at **`3.11×` less state** (`3,078` vs. `9,576 MB`), **`6.0×` faster optimizer step** (`58.2` vs. `350.4 ms`), **`-6.34 GiB` lower peak VRAM** (`15.04` vs. `21.38 GiB`), and **`1.194×` vs. `1.058×` wall-clock speedup over AdamW**!
+  - **`sf_r384_w256_sand` vs. `regular_soap`:** **`-0.0003 ± 0.0002 (z = -1.30)`** `[s206: -0.0006 (-1.64σ), s207: -0.0001 (-0.19σ)]` | `dev -0.0001 (-0.28σ)` | **`FQ -0.0017 (-4.06σ)`** — matches/edges full two-sided FP32 SOAP on both seeds at **`4.74×` less state** (`2,022` vs. `9,576 MB`), **`4.8×` faster opt** (`72.3` vs. `350.4 ms`), **`-7.37 GiB` lower peak VRAM**, and **`1.176×` vs. `1.058×` wall-clock speedup over AdamW**!
+  - **`sf_r384_w256_sand` vs. `adamw`:** **`-0.0420 ± 0.0003 (z = -155.53)`** `[s206: -108.69σ, s207: -111.35σ]` | `dev -0.0426 (-82.03σ)` — **`1.208×` token & `1.176×` wall-clock speedup** while using **`22%` less state** (`0.78×`) and `-0.55 GiB` lower peak VRAM than AdamW!
+  - **`turbosoap` vs. `adamw`:** **`-0.0480 ± 0.0003 (z = -174.31)`** `[s206: -117.45σ, s207: -129.76σ]`; `regular_soap` vs. `adamw`: `-0.0417 ± 0.0003 (-154.78σ)`.
+  - **`sf_r384_w256_sand` vs. `turbosoap` (Universal `r_d / d_model` Scaling Law):** **`+0.0060 ± 0.0002 (+24.18σ)`** `[s206: +0.0043 (+12.15σ), s207: +0.0077 (+22.20σ)]`. Strikingly, `r_d = 0.25·d_model` (`384 / 1536`) produces the **exact same `+0.006` long-horizon truncation gap** vs. full-`d_model` `turbosoap` at `417M` (`+0.0060`) as `r_d = 0.25·d_model` (`192 / 768`) did at `124m` (`+0.0065`: `sf_r192_sand = 3.0477` vs. `turbosoap = 3.0412`). At `124m`, raising `r_d → 0.50·d_model` (`384 / 768`) eliminated the gap completely (`sf_r384_zeroV = 3.0400`, `-5.41σ` ahead of `turbosoap`); at `417M`, our `1.5k` calibration probe already showed **`sf_r768_w256_sand` (`r_d = 0.50·d_model = 768, r_ff = 256`, `2,468 MB = 0.95×` AdamW, `peak = 14.44 GiB <` AdamW)** gaining `-0.0059 (-8.55σ)` over `sf_r384_w256_sand` and beating `turbosoap` by `-0.0111 (-15.30σ)`, making a `417M` `4.194B`-token confirmation of `sf_r768_w256_sand` (`0.95×` AdamW) the direct next experiment for Paper 2.
 

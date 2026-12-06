@@ -1,0 +1,8 @@
+{
+  "run_name": "sf_r384_w256_sand_s206",
+  "split": "sealed_test",
+  "step": 32000,
+  "ce": 2.7802557945251465,
+  "ppl": 16.123144632722273,
+  "n_windows": 4096
+}

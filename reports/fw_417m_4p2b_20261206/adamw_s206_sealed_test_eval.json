@@ -1,0 +1,8 @@
+{
+  "run_name": "adamw_s206",
+  "split": "sealed_test",
+  "step": 32000,
+  "ce": 2.8225514888763428,
+  "ppl": 16.819711275934594,
+  "n_windows": 4096
+}

@@ -1,0 +1,98 @@
+{
+  "run_name": "sf_r384_w256_sand_s207",
+  "optimizer": "spikeflat_kl",
+  "model_config": {
+    "dim": 1536,
+    "depth": 12,
+    "heads": 16,
+    "kv_heads": 16,
+    "ff_dim": 4096,
+    "vocab_size": 50257,
+    "max_seq_len": 1024,
+    "tie_embeddings": true
+  },
+  "model_params": 416974080,
+  "world_size": 1,
+  "seed": 207,
+  "steps": 32000,
+  "tokens_total": 4194304000,
+  "matrix_lr": 0.0016,
+  "aux_lr": 0.0006,
+  "weight_decay": 0.1,
+  "schedule": "cosine",
+  "compile_model": true,
+  "initial_parameters_sha256": "5cf05a1d694ebf8d15e48cfc8d0ce3e17f91d85c4a3a778f18c53534bbf8ae6a",
+  "initial_gradient_sha256": "09159b517be0f4473aab5557d1b020d629c1328d83f8c0294648dcd9c8348dc2",
+  "initial_loss": 11.101073265075684,
+  "validations": [
+    {
+      "step": 0,
+      "ce": 11.098328590393066,
+      "elapsed_s": 17.05841372301802
+    },
+    {
+      "step": 4000,
+      "ce": 3.2957329750061035,
+      "elapsed_s": 10513.27732898295
+    },
+    {
+      "step": 8000,
+      "ce": 3.1519927978515625,
+      "elapsed_s": 20997.419303968083
+    },
+    {
+      "step": 12000,
+      "ce": 3.071805477142334,
+      "elapsed_s": 31481.560876709875
+    },
+    {
+      "step": 16000,
+      "ce": 3.005551338195801,
+      "elapsed_s": 41967.914940876886
+    },
+    {
+      "step": 20000,
+      "ce": 2.943499803543091,
+      "elapsed_s": 52454.67910668813
+    },
+    {
+      "step": 24000,
+      "ce": 2.8842461109161377,
+      "elapsed_s": 62940.109947946854
+    },
+    {
+      "step": 27200,
+      "ce": 2.8450496196746826,
+      "elapsed_s": 71329.21966261184
+    },
+    {
+      "step": 28000,
+      "ce": 2.8373570442199707,
+      "elapsed_s": 73432.77915523015
+    },
+    {
+      "step": 29600,
+      "ce": 2.8244473934173584,
+      "elapsed_s": 77631.56947168894
+    },
+    {
+      "step": 32000,
+      "ce": 2.8117709159851074,
+      "elapsed_s": 83924.8143333369
+    }
+  ],
+  "final_dev_ce": 2.8117709159851074,
+  "final_quarter_dev_ce": 2.8405742168426515,
+  "steady_step_ms": 2619.1634176348553,
+  "steady_opt_ms": 72.4887387116447,
+  "matrix_state_mb": 2021.8548316955566,
+  "aux_state_mb": 589.2599563598633,
+  "peak_mem_gib": 14.006400108337402,
+  "fallbacks": {
+    "proc": 0,
+    "qr": 0,
+    "refresh": 0
+  },
+  "graph_breaks": 0,
+  "wall_s": 83931.22119121673
+}

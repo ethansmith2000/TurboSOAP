@@ -1,0 +1,98 @@
+{
+  "run_name": "regular_soap_s206",
+  "optimizer": "regular_soap",
+  "model_config": {
+    "dim": 1536,
+    "depth": 12,
+    "heads": 16,
+    "kv_heads": 16,
+    "ff_dim": 4096,
+    "vocab_size": 50257,
+    "max_seq_len": 1024,
+    "tie_embeddings": true
+  },
+  "model_params": 416974080,
+  "world_size": 1,
+  "seed": 206,
+  "steps": 32000,
+  "tokens_total": 4194304000,
+  "matrix_lr": 0.0018,
+  "aux_lr": 0.0006,
+  "weight_decay": 0.1,
+  "schedule": "cosine",
+  "compile_model": true,
+  "initial_parameters_sha256": "cbcb405ff72145c770857d90640bce643cd963b849fd34f20689983bf5d57e4f",
+  "initial_gradient_sha256": "6598c8f3592d8daf7546b5f2b049ded73e426d4747522da8f311ba263afc3c28",
+  "initial_loss": 11.096515655517578,
+  "validations": [
+    {
+      "step": 0,
+      "ce": 11.09519100189209,
+      "elapsed_s": 17.237658254802227
+    },
+    {
+      "step": 4000,
+      "ce": 3.3051295280456543,
+      "elapsed_s": 11670.311127551831
+    },
+    {
+      "step": 8000,
+      "ce": 3.1631338596343994,
+      "elapsed_s": 23315.67465143511
+    },
+    {
+      "step": 12000,
+      "ce": 3.081101417541504,
+      "elapsed_s": 34970.630093466025
+    },
+    {
+      "step": 16000,
+      "ce": 3.013252019882202,
+      "elapsed_s": 46642.47843632195
+    },
+    {
+      "step": 20000,
+      "ce": 2.950322389602661,
+      "elapsed_s": 58304.56678853091
+    },
+    {
+      "step": 24000,
+      "ce": 2.890024185180664,
+      "elapsed_s": 69954.45716592483
+    },
+    {
+      "step": 27200,
+      "ce": 2.8497695922851562,
+      "elapsed_s": 79268.294450182
+    },
+    {
+      "step": 28000,
+      "ce": 2.8420538902282715,
+      "elapsed_s": 81603.03053765697
+    },
+    {
+      "step": 29600,
+      "ce": 2.827439785003662,
+      "elapsed_s": 86260.31656128308
+    },
+    {
+      "step": 32000,
+      "ce": 2.813289165496826,
+      "elapsed_s": 93236.82337528281
+    }
+  ],
+  "final_dev_ce": 2.813289165496826,
+  "final_quarter_dev_ce": 2.844515323638916,
+  "steady_step_ms": 2910.4806733898317,
+  "steady_opt_ms": 351.5822868376061,
+  "matrix_state_mb": 9576.0,
+  "aux_state_mb": 589.2599563598633,
+  "peak_mem_gib": 21.38348627090454,
+  "fallbacks": {
+    "proc": 0,
+    "qr": 0,
+    "refresh": 0
+  },
+  "graph_breaks": 0,
+  "wall_s": 93254.53529229295
+}

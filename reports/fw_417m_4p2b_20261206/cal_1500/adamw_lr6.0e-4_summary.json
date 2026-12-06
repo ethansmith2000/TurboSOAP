@@ -1,0 +1,78 @@
+{
+  "run_name": "adamw_lr6.0e-4",
+  "optimizer": "adamw",
+  "model_config": {
+    "dim": 1536,
+    "depth": 12,
+    "heads": 16,
+    "kv_heads": 16,
+    "ff_dim": 4096,
+    "vocab_size": 50257,
+    "max_seq_len": 1024,
+    "tie_embeddings": true
+  },
+  "model_params": 416974080,
+  "world_size": 1,
+  "seed": 206,
+  "steps": 1500,
+  "tokens_total": 196608000,
+  "matrix_lr": 0.0006,
+  "aux_lr": 0.0008,
+  "weight_decay": 0.1,
+  "schedule": "cosine",
+  "compile_model": true,
+  "initial_parameters_sha256": "cbcb405ff72145c770857d90640bce643cd963b849fd34f20689983bf5d57e4f",
+  "initial_gradient_sha256": "6598c8f3592d8daf7546b5f2b049ded73e426d4747522da8f311ba263afc3c28",
+  "initial_loss": 11.096515655517578,
+  "validations": [
+    {
+      "step": 0,
+      "ce": 11.09519100189209,
+      "elapsed_s": 16.824224393814802
+    },
+    {
+      "step": 500,
+      "ce": 4.1698408126831055,
+      "elapsed_s": 1305.5145881590433
+    },
+    {
+      "step": 1000,
+      "ce": 3.732506036758423,
+      "elapsed_s": 2597.4634320498444
+    },
+    {
+      "step": 1125,
+      "ce": 3.6768791675567627,
+      "elapsed_s": 2927.1354569247924
+    },
+    {
+      "step": 1275,
+      "ce": 3.6253480911254883,
+      "elapsed_s": 3321.1084066522308
+    },
+    {
+      "step": 1388,
+      "ce": 3.599388599395752,
+      "elapsed_s": 3620.024920157157
+    },
+    {
+      "step": 1500,
+      "ce": 3.58211088180542,
+      "elapsed_s": 3916.213397642132
+    }
+  ],
+  "final_dev_ce": 3.58211088180542,
+  "final_quarter_dev_ce": 3.6209316849708557,
+  "steady_step_ms": 2567.885310092196,
+  "steady_opt_ms": 8.263410526886583,
+  "matrix_state_mb": 2592.0003204345703,
+  "aux_state_mb": 589.2599563598633,
+  "peak_mem_gib": 14.56321382522583,
+  "fallbacks": {
+    "proc": 0,
+    "qr": 0,
+    "refresh": 0
+  },
+  "graph_breaks": 0,
+  "wall_s": 3916.2177866771817
+}
