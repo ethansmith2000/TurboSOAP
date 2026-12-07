@@ -131,3 +131,72 @@ def test_model_preset_param_counts():
     assert 410_000_000 < counts['417m'] < 425_000_000
     assert 370_000_000 < counts['381m_gqa'] < 380_000_000
     assert 1_050_000_000 < counts['1.2b_gqa'] < 1_250_000_000
+
+
+def _run_12_steps(opt_factory, shape=(16, 16), steps=12):
+    torch.manual_seed(42)
+    p = torch.nn.Parameter(torch.randn(*shape, dtype=torch.float32) * 0.02)
+    rng = torch.Generator().manual_seed(7)
+    opt = opt_factory([p])
+    for st in range(steps):
+        g = torch.randn(*shape, generator=rng, dtype=torch.float32) * (
+            torch.linspace(1.0, 0.2, shape[0])[:, None] * torch.linspace(1.0, 0.3, shape[1])[None, :]
+        )
+        if st == 0:
+            # Distinct diagonal spectrum so initial eigh has no degenerate 0-eigenvalue subspace
+            g = g + torch.diag(torch.linspace(3.0, 0.5, shape[0]))
+        p.grad = g
+        opt.step()
+    return p.detach().clone(), opt
+
+
+def test_soap_telescoping_rungs_cpu_parity():
+    from procrustes_soap import ProcrustesSOAP
+    # Rung 1 (FP32 RegSOAP + overlap-V) vs FP32 ProcrustesSOAP(hh10, dense V) -> exact FP32 parity
+    p1, _ = _run_12_steps(lambda ps: tfw.RegularFP32SOAP(
+        ps, lr=2e-3, qr_freq=10, max_precond_dim=10000, v_policy='overlap',
+    ))
+    p1_ref, _ = _run_12_steps(lambda ps: ProcrustesSOAP(
+        ps, lr=2e-3, proc_freq=0, qr_freq=10, qr_backend='householder', qr_v_policy='dense',
+        state_dtype=torch.float32, basis_dtype=torch.float32, compute_dtype=torch.float32,
+        compile_kernels=False, use_cudagraphs=False,
+    ))
+    assert float((p1 - p1_ref).abs().max()) < 2e-4
+
+    # Rung 1 (FP32 + overlap-V) vs Rung 2 (FP32 C + BF16 M/V/Q + Householder QR10 + overlap-V)
+    p2, _ = _run_12_steps(lambda ps: tfw.TurboOneSidedSOAP(
+        ps, lr=2e-3, qr_freq=10, max_precond_dim=10000, qr_backend='householder', compile_kernels=False,
+    ))
+    rms_diff_12 = float((p1 - p2).pow(2).mean().sqrt())
+    max_diff_12 = float((p1 - p2).abs().max())
+    assert rms_diff_12 < 1e-3 and max_diff_12 < 5e-3, f'Rung 1 vs Rung 2 drifted: rms={rms_diff_12}, max={max_diff_12}'
+
+    # Rung 2 (Householder QR10) vs Rung 3 (BCGS2+sCholQR3 FastQR10) on >=64 dim
+    p2_64, _ = _run_12_steps(lambda ps: tfw.TurboOneSidedSOAP(
+        ps, lr=2e-3, qr_freq=10, max_precond_dim=10000, qr_backend='householder', compile_kernels=False,
+    ), shape=(64, 64))
+    p3_64, opt3_64 = _run_12_steps(lambda ps: tfw.TurboOneSidedSOAP(
+        ps, lr=2e-3, qr_freq=10, max_precond_dim=10000, qr_backend='bcgs2', compile_kernels=False,
+    ), shape=(64, 64))
+    max_diff_23 = float((p2_64 - p3_64).abs().max())
+    assert max_diff_23 < 5e-4, f'Rung 2 vs Rung 3 drifted: {max_diff_23}'
+    assert opt3_64.qr_fallbacks == 0
+
+
+def test_subspace_core_res_end_to_end_cpu(tmp_path):
+    data_dir = _make_fake_fineweb(tmp_path / 'data', n_tokens=4096)
+    out_dir = tmp_path / 'out_subspace_l'
+    tfw.main([
+        '--dim', '32', '--depth', '2', '--heads', '4', '--kv-heads', '2', '--ff-dim', '64',
+        '--seq-len', '16', '--data-dir', str(data_dir), '--out-dir', str(out_dir),
+        '--run-name', 'sub_l', '--optimizer', 'turbosoap',
+        '--soap-mode', 'subspace_l', '--soap-max-precond-dim', '32',
+        '--soap-subspace-rank', '16', '--soap-qr-freq', '4',
+        '--matrix-lr', '2e-3', '--aux-lr', '1e-3',
+        '--global-batch', '4', '--microbatch', '2', '--steps', '12', '--warmup-steps', '1',
+        '--eval-windows', '4', '--eval-every', '6', '--no-compile-opt', '--device', 'cpu',
+    ])
+    summ = json.loads((out_dir / 'sub_l_summary.json').read_text())
+    assert summ['steps'] == 12 and np.isfinite(summ['final_dev_ce'])
+    assert summ['fallbacks']['proc'] == 0 and summ['fallbacks']['qr'] == 0
+    assert summ['soap_config']['mode'] == 'subspace_l'
