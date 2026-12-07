@@ -29,8 +29,12 @@ import sys
 import time
 
 import torch
+import torch._dynamo
 from torch.nn.attention import SDPBackend, sdpa_kernel
 from torch._dynamo.utils import counters
+
+torch._dynamo.config.recompile_limit = 256
+torch._dynamo.config.accumulated_recompile_limit = 4096
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -83,7 +87,7 @@ def _measure_full_model(dev: torch.device, preset: str, arm_name: str, extra_arg
     counters.clear()
     # Warmup compile + cold init + first T=10 refresh before timing
     for st in range(warmup_steps):
-        run_fb(1 if st < warmup_steps - 1 else grad_accum)
+        run_fb(1 if st < warmup_steps - 1 else 2)
         opt.step()
     _sync(dev)
 
@@ -349,7 +353,9 @@ def main():
     torch.use_deterministic_algorithms(True)
     torch.set_float32_matmul_precision('high')
     torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = False
+    torch.cuda.set_device(0)
     dev = torch.device('cuda:0')
+    torch.empty((), device=dev)
 
     full_runs = []
     # 1. 124m
@@ -393,7 +399,17 @@ def main():
         ('sf_r1024_w256_sand', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '1.2e-3', '--sf-rank-frac', '0.50', '--sf-rank-cap', '1024', '--sf-wide-rank-cap', '256', '--sf-adam-sandwich']),
     ]
     for nm, ex in arms_1p2b:
-        r = _measure_full_model(dev, '1.2b_gqa', nm, ex, microbatch=4, global_batch=128, warmup_steps=11, timed_steps=15)
+        try:
+            r = _measure_full_model(dev, '1.2b_gqa', nm, ex, microbatch=4, global_batch=128, warmup_steps=11, timed_steps=20)
+        except torch.OutOfMemoryError:
+            gc.collect()
+            torch.cuda.empty_cache()
+            try:
+                r = _measure_full_model(dev, '1.2b_gqa', nm, ex, microbatch=2, global_batch=128, warmup_steps=11, timed_steps=20)
+            except torch.OutOfMemoryError:
+                gc.collect()
+                torch.cuda.empty_cache()
+                r = dict(preset='1.2b_gqa', arm=nm, status='oom')
         print(f'[1.2b_gqa] {r}', flush=True)
         full_runs.append(r)
 
