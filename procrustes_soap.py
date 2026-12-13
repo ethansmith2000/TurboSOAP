@@ -9,8 +9,9 @@ Sibling module to ``bf16_soap.py`` (which remains untouched). Implements:
     ``||Rp^T Rp - I||_inf``, and ``S = Rp^T M_ov`` symmetry/PSD checks) and safe lane
     masking prior to any in-place state writes.
   - Exact ``O(mnk)`` doubly-stochastic variance transport (``sV``) derived from the
-    algebraic identity ``T_21 = -X R_p^T`` (zero ``n x n`` matmuls, closed-loop lossless
-    parity against dense ``(T_L^2) V (T_R^2)^T``).
+    algebraic identity ``T_21 = -X R_p^T`` (zero ``n x n`` matmuls; algebraic
+    equivalence against dense ``(T_L^2) V (T_R^2)^T`` under exact orthogonal overlap,
+    with small BF16 rounding drift).
   - Panel-blocked IEEE-FP32 ``BCGS2-CholQR(p=8)`` full-basis reset with an exact
     full-matrix ``||Q^T Q - I||_inf`` cross-panel orthogonality guard (~3x faster than
     cuSOLVER Householder QR, with per-item Householder fallback on any failed lane).
@@ -112,6 +113,14 @@ _PE10_PRESCALE = 1.05  # Keeps ||M_ov / 1.05||_2 <= 1.0 even for drifted BF16 Q
 POLAR_PE10_PURE, _ = polar_express_deg5_schedule(
     1e-5 / _PE10_PRESCALE, steps=10, safety_u=1.0005
 )
+_PE8_PRESCALE = 1.01  # Keeps ||M_ov / 1.01||_2 <= 1.0 under BF16 basis drift (~3e-3)
+POLAR_PE8_PURE, _ = polar_express_deg5_schedule(
+    1e-4 / _PE8_PRESCALE, steps=8, safety_u=1.0005
+)
+_PE5_PRESCALE = 1.01  # 5-step Remez Polar Express on [1e-2, 1] (~1.5e-6 ripple; pair with tf32_z1=False)
+POLAR_PE5_PURE, _ = polar_express_deg5_schedule(
+    1e-2 / _PE5_PRESCALE, steps=5, safety_u=1.0005
+)
 
 
 # -----------------------------------------------------------------------------
@@ -148,12 +157,12 @@ def _gram_row_abs_err(u: torch.Tensor, eye_k: torch.Tensor) -> torch.Tensor:
 
 def _cholqr_shifted_with_rows(z: torch.Tensor, passes: int = 3, shift_s1: float | None = None,
                               orth_tol: float = 1e-2):
-    """Column-normalized Shifted Cholesky-QR in IEEE FP32 returning (U, ok, diag_row_abs_err)."""
+    """Column-normalized Shifted Cholesky-QR in FP32 returning (U, ok, diag_row_abs_err, orth_err)."""
     b, n, k = z.shape
     eye = torch.eye(k, device=z.device, dtype=FP32)
     col_norm = z.norm(dim=-2, keepdim=True)
-    ok = (col_norm.amin(dim=-1).squeeze(-1) > 1e-30) & torch.isfinite(z).flatten(1).all(1)
-    u = torch.where(ok.view(b, 1, 1), z / col_norm.clamp_min(1e-30), torch.zeros_like(z))
+    ok = col_norm.amin(dim=(-2, -1)) > 1e-30
+    u = z * col_norm.clamp_min(1e-30).reciprocal()
 
     s1 = float(shift_s1) if shift_s1 is not None else max(1e-5, 2.5e-7 * math.sqrt(n) * k)
     shifts = (s1, 0.0) if passes == 2 else (s1, 1e-6, 0.0)
@@ -161,14 +170,15 @@ def _cholqr_shifted_with_rows(z: torch.Tensor, passes: int = 3, shift_s1: float 
         g = torch.bmm(u.transpose(-1, -2), u)
         if shift > 0.0:
             g = g + (shift * eye)
-        g = torch.where(ok.view(b, 1, 1), g, eye)
         l_mat, info = torch.linalg.cholesky_ex(g, upper=False, check_errors=False)
-        ok = ok & (info == 0)
-        l_safe = torch.where(ok.view(b, 1, 1), l_mat, eye)
+        ok_step = info == 0
+        ok = ok & ok_step
+        l_safe = torch.where(ok_step.view(b, 1, 1), l_mat, eye)
         u = torch.linalg.solve_triangular(l_safe.transpose(-1, -2), u, upper=True, left=False)
     row_err = _gram_row_abs_err(u, eye)
     orth_err = row_err.amax(dim=-1)
-    ok = ok & torch.isfinite(orth_err) & (orth_err < orth_tol) & torch.isfinite(u).flatten(1).all(1)
+    # IEEE-754: (NaN < orth_tol) is False, automatically catching upstream NaN/Inf.
+    ok = ok & (orth_err < orth_tol)
     return u, ok, row_err, orth_err
 
 
@@ -244,22 +254,56 @@ def polar_qdwh2_pe4_guarded(m_ov: torch.Tensor, l0: float = 1e-4, orth_tol: floa
 
 def polar_pe10_guarded(m_ov: torch.Tensor, orth_tol: float = 1e-2):
     """100% cuSOLVER-free IEEE FP32 10-step Quintic Polar Express (exact down to sigma_min=1e-5)."""
-    b, k, _ = m_ov.shape
+    k = m_ov.shape[-1]
     eye = torch.eye(k, device=m_ov.device, dtype=FP32)
-    ok = torch.isfinite(m_ov).flatten(1).all(1)
-    x = torch.where(ok.view(b, 1, 1), m_ov * (1.0 / _PE10_PRESCALE), eye.expand(b, k, k))
-    x = _apply_pe_deg5(x, POLAR_PE10_PURE)
+    x = _apply_pe_deg5(m_ov * (1.0 / _PE10_PRESCALE), POLAR_PE10_PURE)
     orth_err = _gram_row_abs_err(x, eye).amax(dim=-1)
-    ok = ok & torch.isfinite(orth_err) & (orth_err < orth_tol) & torch.isfinite(x).flatten(1).all(1)
+    ok = orth_err < orth_tol
+    return x, ok, orth_err
+
+
+def polar_pe8_guarded(m_ov: torch.Tensor, orth_tol: float = 1e-2):
+    """8-step Remez Polar Express on [1e-4, 1] (24 matmuls, ~3.5e-5 spectral / ~3.3e-4 inf-norm at k=256)."""
+    k = m_ov.shape[-1]
+    eye = torch.eye(k, device=m_ov.device, dtype=FP32)
+    x = _apply_pe_deg5(m_ov * (1.0 / _PE8_PRESCALE), POLAR_PE8_PURE)
+    orth_err = _gram_row_abs_err(x, eye).amax(dim=-1)
+    ok = orth_err < orth_tol
+    return x, ok, orth_err
+
+
+def polar_pe5_guarded(m_ov: torch.Tensor, orth_tol: float = 1e-2):
+    """5-step Remez Polar Express on [1e-2, 1] (15 matmuls, ~1.5e-6 ripple; pair with tf32_z1=False)."""
+    k = m_ov.shape[-1]
+    eye = torch.eye(k, device=m_ov.device, dtype=FP32)
+    x = _apply_pe_deg5(m_ov * (1.0 / _PE5_PRESCALE), POLAR_PE5_PURE)
+    orth_err = _gram_row_abs_err(x, eye).amax(dim=-1)
+    ok = orth_err < orth_tol
     return x, ok, orth_err
 
 
 # -----------------------------------------------------------------------------
 # Guarded Procrustes head-panel refresh (standalone + 3-stage CUDAGraph helpers)
 # -----------------------------------------------------------------------------
+def _explorer_k_head(k: int, explorer_frac: float) -> int:
+    if explorer_frac <= 0.0 or k <= 1:
+        return 0
+    return k - max(1, min(k - 1, int(round(k * explorer_frac))))
+
+
 def _panel_stage1_z1(cov: torch.Tensor, q: torch.Tensor, scores: torch.Tensor,
-                     k: int, compute_dtype):
-    order = scores.argsort(dim=-1, descending=True)
+                     k: int, compute_dtype, k_head: int = 0,
+                     exp_offset: torch.Tensor | None = None):
+    base_order = scores.argsort(dim=-1, descending=True)
+    if k_head > 0 and k_head < k and exp_offset is not None:
+        head_idx = base_order[..., :k_head]
+        tail_idx = base_order[..., k_head:]
+        n_tail = tail_idx.shape[-1]
+        rot = (torch.arange(n_tail, device=scores.device, dtype=torch.int64) + exp_offset) % n_tail
+        tail_rot = tail_idx.gather(-1, rot.expand_as(tail_idx))
+        order = torch.cat([head_idx, tail_rot], dim=-1)
+    else:
+        order = base_order
     q_ord = q.gather(-1, order.unsqueeze(-2).expand_as(q))
     q1 = q_ord[..., :k]
     q2 = q_ord[..., k:]
@@ -276,7 +320,11 @@ def _panel_stage2_ieee(q1_f: torch.Tensor, z1: torch.Tensor, qr_passes: int,
     b, _, k = z1.shape
     u1, ok_qr, _ = cholqr_shifted_guarded(z1, passes=qr_passes, orth_tol=orth_tol)
     m_ov = torch.bmm(q1_f.transpose(-1, -2), u1)
-    if polar_mode == 'pe10':
+    if polar_mode == 'pe5':
+        r_p, ok_p, _ = polar_pe5_guarded(m_ov, orth_tol=orth_tol)
+    elif polar_mode == 'pe8':
+        r_p, ok_p, _ = polar_pe8_guarded(m_ov, orth_tol=orth_tol)
+    elif polar_mode == 'pe10':
         r_p, ok_p, _ = polar_pe10_guarded(m_ov, orth_tol=orth_tol)
     elif polar_mode == 'qdwh2_pe4':
         r_p, ok_p, _ = polar_qdwh2_pe4_guarded(m_ov, l0=1e-4, orth_tol=orth_tol)
@@ -287,13 +335,15 @@ def _panel_stage2_ieee(q1_f: torch.Tensor, z1: torch.Tensor, qr_passes: int,
     else:
         raise ValueError(f'Unknown polar_mode: {polar_mode}')
 
-    # Verify polar alignment S = R_p^T M_ov is symmetric and PSD
+    # Verify polar alignment S = R_p^T M_ov has small skew-symmetry and non-negative diagonal,
+    # bounding ||(Q2_new)^T U1||_2 <= 0.5 * ||S - S^T||_2 <= 0.5 * ||S - S^T||_F,
+    # and factor SPD I + sym(S) (certifying lambda_min(sym(S)) > -1) for stage-3 TRSM solve W1 (I + S) = X.
     s0 = torch.bmm(r_p.transpose(-1, -2), m_ov)
-    asym = (s0 - s0.transpose(-1, -2)).abs().sum(dim=-1).amax(dim=-1)
+    asym = 0.5 * (s0 - s0.transpose(-1, -2)).norm(dim=(-2, -1))
     s_dmin = s0.diagonal(dim1=-2, dim2=-1).amin(dim=-1)
     sym_s = 0.5 * (s0 + s0.transpose(-1, -2))
     eye_k = torch.eye(k, device=z1.device, dtype=FP32)
-    ok_pre = ok_qr & ok_p & torch.isfinite(asym) & (asym < orth_tol) & (s_dmin >= -orth_tol)
+    ok_pre = ok_qr & ok_p & (asym < orth_tol) & (s_dmin >= -orth_tol)
     l_b, info_b = torch.linalg.cholesky_ex(
         torch.where(ok_pre.view(b, 1, 1), eye_k + sym_s, eye_k),
         upper=False, check_errors=False,
@@ -316,7 +366,7 @@ def _panel_stage3_update(q_old: torch.Tensor, order: torch.Tensor, q2: torch.Ten
     w1_c = trsm_chol_solve_right_lower(x_f, l_b_safe).to(compute_dtype)
     q2_new = torch.baddbmm(q2_c, p_c, w1_c.transpose(-1, -2), beta=1.0, alpha=-1.0).to(basis_dtype)
     q_cand = torch.cat([u1.to(basis_dtype), q2_new], dim=-1)
-    ok_f = ok & torch.isfinite(q_cand).flatten(1).all(1)
+    ok_f = ok & torch.isfinite(x_f.sum(dim=(-2, -1)))
     ok_3d = ok_f.view(b, 1, 1)
     q_new = torch.where(ok_3d, q_cand, q_old)
     d_tail = (1.0 - x_f.square().sum(dim=-1)).clamp_min(0.0).to(compute_dtype)
@@ -359,26 +409,26 @@ def qr_basis_householder(cov: torch.Tensor, q: torch.Tensor, basis_dtype):
     return q_new, order
 
 
-def qr_basis_bcgs2_cholqr(cov: torch.Tensor, q: torch.Tensor, basis_dtype, *,
-                          num_panels: int = 8, orth_tol: float = 1e-2):
-    """Panel-Blocked 2-Pass Classical Gram-Schmidt + Per-Panel Guarded sCholQR3 (IEEE FP32).
-
-    Must run with ``allow_tf32 = False``. Accumulates the exact full-matrix
-    ``||Q_fp32^T Q_fp32 - I||_inf`` (a strict upper bound on ``||Q^T Q - I||_2``)
-    across BOTH diagonal and off-diagonal cross-panel blocks (<0.5 of one n x n GEMM),
-    catching 100% of cancellation-induced cross-panel orthogonality loss on severely
-    rank-deficient early covariances and marking failed lanes ``ok=False`` for safe
-    Householder QR repair.
-    """
-    b, n, _ = q.shape
+def _bcgs2_power_order(cov: torch.Tensor, q: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Subspace-iteration power step Z = C @ Q + descending Rayleigh column order (IEEE FP32)."""
     c_f, old_f = cov.float(), q.float()
     z = torch.bmm(c_f, old_f)
     order = (old_f * z).sum(-2).argsort(dim=-1, descending=True)
     ordered = z.gather(-1, order.unsqueeze(-2).expand_as(z))
+    return ordered, order
 
+
+def _bcgs2_orth_ordered(ordered: torch.Tensor, q: torch.Tensor, order: torch.Tensor, basis_dtype, *,
+                        num_panels: int = 8, orth_tol: float = 1e-2):
+    """Panel-Blocked 2-Pass Classical Gram-Schmidt + Per-Panel Guarded sCholQR3 (IEEE FP32).
+
+    Must run with ``allow_tf32 = False``. Accumulates the exact full-matrix
+    ``||Q_fp32^T Q_fp32 - I||_inf`` across BOTH diagonal and off-diagonal cross-panel blocks.
+    """
+    b, n, _ = q.shape
     col_norms = ordered.norm(dim=-2, keepdim=True)
-    ok = (col_norms.amin(dim=-1).squeeze(-1) > 1e-30) & torch.isfinite(ordered).flatten(1).all(1)
-    z_unit = torch.where(ok.view(b, 1, 1), ordered / col_norms.clamp_min(1e-30), torch.zeros_like(ordered))
+    ok = col_norms.amin(dim=(-2, -1)) > 1e-30
+    z_unit = ordered * col_norms.clamp_min(1e-30).reciprocal()
 
     bp = max(8, n // max(1, num_panels))
     slices = []
@@ -399,7 +449,6 @@ def qr_basis_bcgs2_cholqr(cov: torch.Tensor, q: torch.Tensor, basis_dtype, *,
                 w = w - torch.bmm(q_prev, h)
         q_j, ok_j, diag_rows, _ = _cholqr_shifted_with_rows(w, passes=3, orth_tol=orth_tol)
         ok = ok & ok_j
-        q_j = torch.where(ok_j.view(b, 1, 1), q_j, torch.zeros_like(q_j))
         row_abs[:, s_idx:e_idx] = row_abs[:, s_idx:e_idx] + diag_rows
         if q_panels:
             # Exact upper-triangular cross-panel Gram check folded symmetrically into row_abs
@@ -409,12 +458,17 @@ def qr_basis_bcgs2_cholqr(cov: torch.Tensor, q: torch.Tensor, basis_dtype, *,
         q_panels.append(q_j)
 
     full_gram_inf = row_abs.amax(dim=-1)
-    ok = ok & torch.isfinite(full_gram_inf) & (full_gram_inf < orth_tol)
+    ok = ok & (full_gram_inf < orth_tol)
     q_fp32 = torch.cat(q_panels, dim=-1)
-    q_new = q_fp32.to(basis_dtype)
-    ok = ok & torch.isfinite(q_new).flatten(1).all(1)
-    q_new = torch.where(ok.view(b, 1, 1), q_new, q)
+    q_new = torch.where(ok.view(b, 1, 1), q_fp32.to(basis_dtype), q)
     return q_new, order, ok, q_fp32
+
+
+def qr_basis_bcgs2_cholqr(cov: torch.Tensor, q: torch.Tensor, basis_dtype, *,
+                          num_panels: int = 8, orth_tol: float = 1e-2):
+    """Panel-Blocked 2-Pass Classical Gram-Schmidt + Per-Panel Guarded sCholQR3."""
+    ordered, order = _bcgs2_power_order(cov, q)
+    return _bcgs2_orth_ordered(ordered, q, order, basis_dtype, num_panels=num_panels, orth_tol=orth_tol)
 
 
 # -----------------------------------------------------------------------------
@@ -493,6 +547,54 @@ def transport_variance_structured(v: torch.Tensor, fac_l, fac_r, compute_dtype):
     return torch.cat([vr1_n, vr2_n], dim=-1).clamp_min(0.0).to(v.dtype)
 
 
+def transport_moment_structured_one_sided(m: torch.Tensor, fac, side: str, compute_dtype):
+    """Direct O(mnk) one-sided M transport ('left' or 'right') with zero full-matrix copies."""
+    ord_i, m_ov, r_p, x_mat, w1_mat, _ = fac
+    mc = m.to(compute_dtype)
+    k = m_ov.shape[-1]
+    if side == 'left':
+        m_ord = mc.gather(-2, ord_i.unsqueeze(-1).expand_as(mc))
+        m1, m2 = m_ord[:, :k, :], m_ord[:, k:, :]
+        m1_n = torch.bmm(m_ov.transpose(-1, -2), m1) + torch.bmm(x_mat.transpose(-1, -2), m2)
+        tmp = m1_n + torch.bmm(r_p.transpose(-1, -2), m1)
+        m2_n = torch.baddbmm(m2, w1_mat, tmp, beta=1.0, alpha=-1.0)
+        return torch.cat([m1_n, m2_n], dim=-2).to(m.dtype)
+    if side == 'right':
+        m_ord = mc.gather(-1, ord_i.unsqueeze(-2).expand_as(mc))
+        r1, r2 = m_ord[:, :, :k], m_ord[:, :, k:]
+        r1_n = torch.bmm(r1, m_ov) + torch.bmm(r2, x_mat)
+        tmp = r1_n + torch.bmm(r1, r_p)
+        r2_n = torch.baddbmm(r2, tmp, w1_mat.transpose(-1, -2), beta=1.0, alpha=-1.0)
+        return torch.cat([r1_n, r2_n], dim=-1).to(m.dtype)
+    raise ValueError(f'Invalid side: {side}')
+
+
+def transport_variance_structured_one_sided(v: torch.Tensor, fac, side: str, compute_dtype):
+    """Exact O(mnk) doubly-stochastic one-sided V transport ('left' or 'right')."""
+    ord_i, m_ov, r_p, x_mat, _, d_tail = fac
+    vc = v.to(compute_dtype)
+    k = m_ov.shape[-1]
+    if side == 'left':
+        v_ord = vc.gather(-2, ord_i.unsqueeze(-1).expand_as(vc))
+        p11 = m_ov.transpose(-1, -2).square()
+        p12 = x_mat.transpose(-1, -2).square()
+        p21 = torch.bmm(x_mat, r_p.transpose(-1, -2)).square()
+        v1, v2 = v_ord[:, :k, :], v_ord[:, k:, :]
+        v1_n = torch.bmm(p11, v1) + torch.bmm(p12, v2)
+        v2_n = torch.bmm(p21, v1) + d_tail.unsqueeze(-1) * v2
+        return torch.cat([v1_n, v2_n], dim=-2).clamp_min(0.0).to(v.dtype)
+    if side == 'right':
+        v_ord = vc.gather(-1, ord_i.unsqueeze(-2).expand_as(vc))
+        p11 = m_ov.square()
+        p12 = x_mat.square()
+        p21_t = torch.bmm(r_p, x_mat.transpose(-1, -2)).square()
+        vr1, vr2 = v_ord[:, :, :k], v_ord[:, :, k:]
+        vr1_n = torch.bmm(vr1, p11) + torch.bmm(vr2, p12)
+        vr2_n = torch.bmm(vr1, p21_t) + vr2 * d_tail.unsqueeze(-2)
+        return torch.cat([vr1_n, vr2_n], dim=-1).clamp_min(0.0).to(v.dtype)
+    raise ValueError(f'Invalid side: {side}')
+
+
 def _transport_moment_one_sided(m: torch.Tensor, old_q: torch.Tensor, new_q: torch.Tensor,
                                 side: str, compute_dtype):
     t = mm32(new_q.to(compute_dtype).transpose(-1, -2), old_q.to(compute_dtype)).to(compute_dtype)
@@ -522,12 +624,27 @@ def ns1_polish_inplace(ql: torch.Tensor, qr: torch.Tensor, compute_dtype=BF16, b
     qr.copy_(torch.baddbmm(qr_c, qr_c, gr.to(compute_dtype), beta=1.0, alpha=-0.5).to(basis_dtype))
 
 
+def ns1_polish_one_sided_inplace(q_s: torch.Tensor, compute_dtype=BF16, basis_dtype=BF16):
+    """1-step Newton-Schulz orthogonality polish for one-sided basis Q."""
+    d = q_s.shape[-1]
+    eye = torch.eye(d, device=q_s.device, dtype=FP32)
+    qc = q_s.to(compute_dtype)
+    g = mm32(qc.transpose(-1, -2), qc) - eye
+    q_s.copy_(torch.baddbmm(qc, qc, g.to(compute_dtype), beta=1.0, alpha=-0.5).to(basis_dtype))
+
+
 # -----------------------------------------------------------------------------
 # Compiled ordinary-step kernels (in-place so buffer addresses stay static!)
 # -----------------------------------------------------------------------------
-def _ordinary_inplace_kernel(p, g, m, v, cl_m, cr_m, ql, qr, age, lr, *,
-                             beta1, beta2, cov_beta, eps, weight_decay, compute_dtype):
-    gb = g.to(compute_dtype)
+def _apply_param_update(params, u: torch.Tensor, step_lr, decay):
+    """Update a tuple of FP32 parameters in-place without stacking/copying weights."""
+    for param, u_i in zip(params, u.unbind(0)):
+        param.copy_((param - step_lr * u_i) * decay)
+
+
+def _ordinary_group_inplace(params, grads, m, v, cl_m, cr_m, ql, qr, age, lr, *,
+                            beta1, beta2, cov_beta, eps, weight_decay, compute_dtype):
+    gb = torch.stack(grads).to(compute_dtype)
     ql_c, qr_c = ql.to(compute_dtype), qr.to(compute_dtype)
     projected = torch.bmm(torch.bmm(ql_c.transpose(-1, -2), gb), qr_c)
     mf = beta1 * m.float() + (1.0 - beta1) * projected.float()
@@ -535,7 +652,7 @@ def _ordinary_inplace_kernel(p, g, m, v, cl_m, cr_m, ql, qr, age, lr, *,
     u = (mf / (vf.sqrt() + eps)).to(compute_dtype)
     u = mm32(torch.bmm(ql_c, u), qr_c.transpose(-1, -2))
     correction = torch.sqrt(1.0 - beta2 ** age) / (1.0 - beta1 ** age)
-    p.copy_((p - lr * correction * u.float()) * (1.0 - lr * weight_decay))
+    _apply_param_update(params, u.float(), lr * correction, 1.0 - lr * weight_decay)
     m.copy_(mf.to(m.dtype))
     v.copy_(vf.to(v.dtype))
     if cl_m.dtype == gb.dtype:
@@ -546,11 +663,24 @@ def _ordinary_inplace_kernel(p, g, m, v, cl_m, cr_m, ql, qr, age, lr, *,
         cr_m.mul_(cov_beta).add_(mm32(gb.transpose(-1, -2), gb), alpha=1.0 - cov_beta)
 
 
-def _ordinary_group_inplace(params, grads, m, v, cl_m, cr_m, ql, qr, age, lr, **cfg):
-    p, g = torch.stack(params), torch.stack(grads)
-    _ordinary_inplace_kernel(p, g, m, v, cl_m, cr_m, ql, qr, age, lr, **cfg)
-    for parameter, value in zip(params, p.unbind(0)):
-        parameter.copy_(value)
+def _ordinary_one_sided_group_inplace(params, grads, m, v, c_s, q_s, age, lr, *,
+                                      side: str, beta1, beta2, cov_beta, eps, weight_decay, compute_dtype):
+    gb = torch.stack(grads).to(compute_dtype)
+    qc = q_s.to(compute_dtype)
+    projected = torch.bmm(qc.transpose(-1, -2), gb) if side == 'left' else torch.bmm(gb, qc)
+    mf = beta1 * m.float() + (1.0 - beta1) * projected.float()
+    vf = beta2 * v.float() + (1.0 - beta2) * projected.float().square()
+    u_e = (mf / (vf.sqrt() + eps)).to(compute_dtype)
+    u = mm32(qc, u_e) if side == 'left' else mm32(u_e, qc.transpose(-1, -2))
+    correction = torch.sqrt(1.0 - beta2 ** age) / (1.0 - beta1 ** age)
+    _apply_param_update(params, u.float(), lr * correction, 1.0 - lr * weight_decay)
+    m.copy_(mf.to(m.dtype))
+    v.copy_(vf.to(v.dtype))
+    g_cov = gb if side == 'left' else gb.transpose(-1, -2)
+    if c_s.dtype == gb.dtype:
+        c_s.baddbmm_(g_cov, g_cov.transpose(-1, -2), beta=cov_beta, alpha=1.0 - cov_beta)
+    else:
+        c_s.mul_(cov_beta).add_(mm32(g_cov, g_cov.transpose(-1, -2)), alpha=1.0 - cov_beta)
 
 
 def _panel_width(n: int, panel_frac: float) -> int:
@@ -600,6 +730,7 @@ class ProcrustesSOAP(torch.optim.Optimizer):
         bcgs2_panels: int = 8,
         orth_tol: float = 1e-2,
         max_precond_dim: int = 10000,
+        explorer_frac: float = 0.0,
         state_dtype=BF16,
         cov_dtype=FP32,
         basis_dtype=BF16,
@@ -626,7 +757,7 @@ class ProcrustesSOAP(torch.optim.Optimizer):
             raise ValueError('ns_freq must be a non-negative int')
         if not (0.0 < panel_frac <= 1.0):
             raise ValueError('panel_frac must be in (0, 1]')
-        if polar_mode not in ('pe10', 'qdwh2_pe4', 'qdwh5', 'qdwh6'):
+        if polar_mode not in ('pe5', 'pe8', 'pe10', 'qdwh2_pe4', 'qdwh5', 'qdwh6'):
             raise ValueError(f'Invalid polar_mode: {polar_mode}')
         if qr_passes not in (2, 3):
             raise ValueError('qr_passes must be 2 or 3')
@@ -642,6 +773,8 @@ class ProcrustesSOAP(torch.optim.Optimizer):
             raise ValueError('orth_tol must be positive')
         if type(max_precond_dim) is not int or max_precond_dim < 1:
             raise ValueError('max_precond_dim must be a positive int')
+        if not math.isfinite(explorer_frac) or not (0.0 <= float(explorer_frac) < 1.0):
+            raise ValueError('explorer_frac must be in [0.0, 1.0)')
 
         raw_groups = list(params)
         if raw_groups and isinstance(raw_groups[0], torch.Tensor):
@@ -713,6 +846,7 @@ class ProcrustesSOAP(torch.optim.Optimizer):
         self.bcgs2_panels = bcgs2_panels
         self.orth_tol = float(orth_tol)
         self.max_precond_dim = max_precond_dim
+        self.explorer_frac = float(explorer_frac)
         self.tf32_z1 = bool(tf32_z1)
         self.use_cudagraphs = bool(use_cudagraphs)
         self.compile_kernels = bool(compile_kernels)
@@ -723,16 +857,26 @@ class ProcrustesSOAP(torch.optim.Optimizer):
         self.last_hard_reset_events = 0
         self.proc_refresh_log = []
         self.qr_refresh_log = []
+        self.proc_fallback_causes = {
+            'qr': 0, 'polar': 0, 'asym': 0, 's_dmin': 0, 'chol_i_plus_s': 0, 'nan': 0,
+        }
 
         self._ord_fns = {}
+        self._ord_1s_fns = {}
         self._ns_fns = {}
+        self._ns_1s_fns = {}
         self._sq_backing = {}
         self._proc_graphs = {}
         self._qr_graphs = {}
+        self._proc_1s_runners = {}
+        self._qr_1s_runners = {}
+        self._exp_offsets = {}
+        self._exp_offset_tensors = {}
         self._c_s1 = None
         self._c_s2 = None
         self._c_s3 = None
         self._c_bcgs = {}
+        self._c_bcgs_pow = None
 
     @property
     def proc_fallbacks(self) -> int:
@@ -761,6 +905,22 @@ class ProcrustesSOAP(torch.optim.Optimizer):
             )
         return self._ord_fns[key]
 
+    def _get_ordinary_one_sided_fn(self, group):
+        dev_type = group['params'][0].device.type
+        side = group['precond_mode']
+        key = (side, dev_type, group['betas'], group['shampoo_beta'], group['eps'],
+               group['weight_decay'], group['compute_dtype'])
+        if key not in self._ord_1s_fns:
+            fn = self._compile_if(_ordinary_one_sided_group_inplace, dev_type)
+            self._ord_1s_fns[key] = partial(
+                fn,
+                side=side,
+                beta1=group['betas'][0], beta2=group['betas'][1],
+                cov_beta=group['shampoo_beta'], eps=group['eps'],
+                weight_decay=group['weight_decay'], compute_dtype=group['compute_dtype'],
+            )
+        return self._ord_1s_fns[key]
+
     def _get_ns_fn(self, group):
         dev_type = group['params'][0].device.type
         key = (dev_type, group['compute_dtype'], group['basis_dtype'])
@@ -770,6 +930,76 @@ class ProcrustesSOAP(torch.optim.Optimizer):
                 fn, compute_dtype=group['compute_dtype'], basis_dtype=group['basis_dtype']
             )
         return self._ns_fns[key]
+
+    def _get_ns_one_sided_fn(self, group):
+        dev_type = group['params'][0].device.type
+        key = (dev_type, group['compute_dtype'], group['basis_dtype'])
+        if key not in self._ns_1s_fns:
+            fn = self._compile_if(ns1_polish_one_sided_inplace, dev_type)
+            self._ns_1s_fns[key] = partial(
+                fn, compute_dtype=group['compute_dtype'], basis_dtype=group['basis_dtype']
+            )
+        return self._ns_1s_fns[key]
+
+    def _diagnose_single_panel_failure(self, cov_1: torch.Tensor, q_1: torch.Tensor, sc_1: torch.Tensor,
+                                       k: int, compute_dt, k_head: int = 0,
+                                       exp_off: torch.Tensor | None = None) -> str:
+        """Identify the exact guard that tripped on a failed 1 x n x n lane before repair."""
+        prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if cov_1.is_cuda else False
+        try:
+            if not (bool(torch.isfinite(cov_1).all()) and bool(torch.isfinite(q_1).all())):
+                return 'nan'
+            if cov_1.is_cuda:
+                torch.backends.cuda.matmul.allow_tf32 = self.tf32_z1
+            _, q1_f, _, z1 = _panel_stage1_z1(
+                cov_1, q_1, sc_1, k, compute_dt, k_head=k_head, exp_offset=exp_off
+            )
+            if cov_1.is_cuda:
+                torch.backends.cuda.matmul.allow_tf32 = False
+            if not bool(torch.isfinite(z1).all()):
+                return 'nan'
+            u1, ok_qr, err_qr = cholqr_shifted_guarded(z1, passes=self.qr_passes, orth_tol=self.orth_tol)
+            if not bool(ok_qr.all()):
+                return 'qr'
+            m_ov = torch.bmm(q1_f.transpose(-1, -2), u1)
+            if self.polar_mode == 'pe5':
+                r_p, ok_p, err_p = polar_pe5_guarded(m_ov, orth_tol=self.orth_tol)
+            elif self.polar_mode == 'pe8':
+                r_p, ok_p, err_p = polar_pe8_guarded(m_ov, orth_tol=self.orth_tol)
+            elif self.polar_mode == 'pe10':
+                r_p, ok_p, err_p = polar_pe10_guarded(m_ov, orth_tol=self.orth_tol)
+            elif self.polar_mode == 'qdwh2_pe4':
+                r_p, ok_p, err_p = polar_qdwh2_pe4_guarded(m_ov, l0=1e-4, orth_tol=self.orth_tol)
+            elif self.polar_mode == 'qdwh5':
+                r_p, ok_p, err_p = polar_qdwh_guarded(m_ov, steps=5, l0=1e-4, orth_tol=self.orth_tol)
+            else:
+                r_p, ok_p, err_p = polar_qdwh_guarded(m_ov, steps=6, l0=1e-4, orth_tol=self.orth_tol)
+            if not bool(ok_p.all()):
+                return 'polar'
+            s0 = torch.bmm(r_p.transpose(-1, -2), m_ov)
+            asym = 0.5 * (s0 - s0.transpose(-1, -2)).norm(dim=(-2, -1))
+            if not bool(torch.isfinite(asym).all()):
+                return 'nan'
+            if float(asym.max()) >= self.orth_tol:
+                return 'asym'
+            s_dmin = s0.diagonal(dim1=-2, dim2=-1).amin(dim=-1)
+            if float(s_dmin.min()) < -self.orth_tol:
+                return 's_dmin'
+            eye_k = torch.eye(k, device=z1.device, dtype=FP32)
+            sym_s = 0.5 * (s0 + s0.transpose(-1, -2))
+            _, info_b = torch.linalg.cholesky_ex(eye_k + sym_s, upper=False, check_errors=False)
+            if int(info_b.max()) != 0:
+                return 'chol_i_plus_s'
+            ratios = {
+                'qr': float(err_qr.max()) / self.orth_tol,
+                'polar': float(err_p.max()) / self.orth_tol,
+                'asym': float(asym.max()) / self.orth_tol,
+                's_dmin': float((-s_dmin).max()) / self.orth_tol,
+            }
+            return max(ratios, key=ratios.__getitem__)
+        finally:
+            if cov_1.is_cuda:
+                torch.backends.cuda.matmul.allow_tf32 = prev_tf32
 
     def _get_panel_stages(self, device_type: str):
         if self._c_s1 is None:
@@ -785,12 +1015,12 @@ class ProcrustesSOAP(torch.optim.Optimizer):
         if key not in self._c_bcgs:
             p = self.bcgs2_panels
             tol = self.orth_tol
-            def _bcgs(c_i, q_i):
-                qn, order, ok, _ = qr_basis_bcgs2_cholqr(
-                    c_i, q_i, basis_dt, num_panels=p, orth_tol=tol
+            def _bcgs_all(cov_i, q_i):
+                qn, order_out, ok, _ = qr_basis_bcgs2_cholqr(
+                    cov_i, q_i, basis_dt, num_panels=p, orth_tol=tol
                 )
-                return qn, order, ok
-            self._c_bcgs[key] = self._compile_if(_bcgs, dev_type)
+                return qn, order_out, ok
+            self._c_bcgs[key] = self._compile_if(_bcgs_all, dev_type)
         return self._c_bcgs[key]
 
     def _get_or_build_proc_runner(self, gi: int, group: dict, s: dict):
@@ -814,6 +1044,18 @@ class ProcrustesSOAP(torch.optim.Optimizer):
         ok_r_buf = torch.empty(b, device=m_s.device, dtype=torch.bool)
         v_pol = self.panel_v_policy
         tol = self.orth_tol
+        kh_l = _explorer_k_head(k_l, self.explorer_frac)
+        kh_r = _explorer_k_head(k_r, self.explorer_frac)
+        exp_off_l = None
+        exp_off_r = None
+        if kh_l > 0:
+            init_l = int(self._exp_offsets.get((gi, 'l'), 0))
+            exp_off_l = torch.tensor(init_l, device=m_s.device, dtype=torch.int64)
+            self._exp_offset_tensors[(gi, 'l')] = exp_off_l
+        if not is_sq and kh_r > 0:
+            init_r = int(self._exp_offsets.get((gi, 'r'), 0))
+            exp_off_r = torch.tensor(init_r, device=m_s.device, dtype=torch.int64)
+            self._exp_offset_tensors[(gi, 'r')] = exp_off_r
 
         def _mv_update(m_i, v_i, ql_o, qr_o, ql_n, qr_n, fl, fr, ok_both):
             ok3 = ok_both.view(b, 1, 1)
@@ -842,7 +1084,7 @@ class ProcrustesSOAP(torch.optim.Optimizer):
                 scb = torch.cat([sc_l, sc_r], dim=0)
                 if m_s.is_cuda:
                     torch.backends.cuda.matmul.allow_tf32 = self.tf32_z1
-                ord_b, q1f_b, q2_b, z1_b = c_s1(cb, qb, scb, k_l, compute_dt)
+                ord_b, q1f_b, q2_b, z1_b = c_s1(cb, qb, scb, k_l, compute_dt, kh_l, exp_off_l)
                 if m_s.is_cuda:
                     torch.backends.cuda.matmul.allow_tf32 = False
                 u1_b, mov_b, rp_b, lb_b, pc_b, ok_b = c_s2(
@@ -860,8 +1102,8 @@ class ProcrustesSOAP(torch.optim.Optimizer):
             else:
                 if m_s.is_cuda:
                     torch.backends.cuda.matmul.allow_tf32 = self.tf32_z1
-                o_l, q1f_l, q2_l, z1_l = c_s1(cl_s, ql_s, sc_l, k_l, compute_dt)
-                o_r, q1f_r, q2_r, z1_r = c_s1(cr_s, qr_s, sc_r, k_r, compute_dt)
+                o_l, q1f_l, q2_l, z1_l = c_s1(cl_s, ql_s, sc_l, k_l, compute_dt, kh_l, exp_off_l)
+                o_r, q1f_r, q2_r, z1_r = c_s1(cr_s, qr_s, sc_r, k_r, compute_dt, kh_r, exp_off_r)
                 if m_s.is_cuda:
                     torch.backends.cuda.matmul.allow_tf32 = False
                 u1_l, mov_l, rp_l, lb_l, pc_l, ok_l0 = c_s2(
@@ -882,10 +1124,16 @@ class ProcrustesSOAP(torch.optim.Optimizer):
             c_mv(m_s, v_s, ql_s, qr_s, q_ln, q_rn, fac_l, fac_r, ok_both)
             ok_l_buf.copy_(ok_l)
             ok_r_buf.copy_(ok_r)
+            if exp_off_l is not None:
+                exp_off_l.add_(k_l - kh_l).remainder_(m_d - kh_l)
+            if exp_off_r is not None:
+                exp_off_r.add_(k_r - kh_r).remainder_(n_d - kh_r)
 
-        keepalive = [ok_l_buf, ok_r_buf]
+        keepalive = [t for t in (ok_l_buf, ok_r_buf, exp_off_l, exp_off_r) if t is not None]
         if self.use_cudagraphs and m_s.is_cuda:
             snap = (m_s.clone(), v_s.clone(), ql_s.clone(), qr_s.clone())
+            el_val = int(exp_off_l.item()) if exp_off_l is not None else 0
+            er_val = int(exp_off_r.item()) if exp_off_r is not None else 0
             prev_tf32 = torch.backends.cuda.matmul.allow_tf32
             sw = torch.cuda.Stream()
             sw.wait_stream(torch.cuda.current_stream())
@@ -893,12 +1141,20 @@ class ProcrustesSOAP(torch.optim.Optimizer):
                 for _ in range(3):
                     run_once()
                     m_s.copy_(snap[0]); v_s.copy_(snap[1]); ql_s.copy_(snap[2]); qr_s.copy_(snap[3])
+                    if exp_off_l is not None:
+                        exp_off_l.fill_(el_val)
+                    if exp_off_r is not None:
+                        exp_off_r.fill_(er_val)
             torch.cuda.current_stream().wait_stream(sw)
             torch.cuda.synchronize()
             g = torch.cuda.CUDAGraph()
             with torch.cuda.graph(g):
                 run_once()
             m_s.copy_(snap[0]); v_s.copy_(snap[1]); ql_s.copy_(snap[2]); qr_s.copy_(snap[3])
+            if exp_off_l is not None:
+                exp_off_l.fill_(el_val)
+            if exp_off_r is not None:
+                exp_off_r.fill_(er_val)
             torch.backends.cuda.matmul.allow_tf32 = prev_tf32
             torch.cuda.synchronize()
             entry = (g, keepalive, ok_l_buf, ok_r_buf, run_once)
@@ -1043,35 +1299,200 @@ class ProcrustesSOAP(torch.optim.Optimizer):
             if do_ns:
                 ns1_polish_inplace(s['ql'][i:i + 1], s['qr'][i:i + 1], compute_dt, basis_dt)
 
-    def _step_one_sided_group(self, group: dict, params, age: int, do_qr: bool, do_proc: bool):
-        """One-sided preconditioning when exactly one matrix dim exceeds max_precond_dim."""
-        side = group['precond_mode']  # 'left' or 'right'
+    def _get_or_build_one_sided_proc_runner(self, gi: int, group: dict, s: dict):
+        if gi in self._proc_1s_runners:
+            return self._proc_1s_runners[gi]
+
+        side = group['precond_mode']
+        m_s, v_s, c_s, q_s = s['m'], s['v'], s['c'], s['q']
+        b, _, dim_q = q_s.shape
+        k_side = _panel_width(dim_q, self.panel_frac)
+        if k_side == 0:
+            return None
+
+        compute_dt = group['compute_dtype']
+        basis_dt = group['basis_dtype']
+        c_s1, c_s2, c_s3 = self._get_panel_stages(m_s.device.type)
+        ok_buf = torch.empty(b, device=m_s.device, dtype=torch.bool)
+        v_pol = self.panel_v_policy
+        tol = self.orth_tol
+        kh = _explorer_k_head(k_side, self.explorer_frac)
+        exp_off = None
+        if kh > 0:
+            init_off = int(self._exp_offsets.get((gi, '1s'), 0))
+            exp_off = torch.tensor(init_off, device=m_s.device, dtype=torch.int64)
+            self._exp_offset_tensors[(gi, '1s')] = exp_off
+
+        def _mv_update(m_i, v_i, q_o, q_n, fac, ok_mask):
+            ok3 = ok_mask.view(b, 1, 1)
+            mn = transport_moment_structured_one_sided(m_i, fac, side, compute_dt)
+            if v_pol == 'structured':
+                vn = transport_variance_structured_one_sided(v_i, fac, side, compute_dt)
+            elif v_pol == 'dense':
+                vn = _transport_variance_one_sided(v_i, q_o, q_n, side, compute_dt)
+            else:
+                ord_i = fac[0]
+                if side == 'left':
+                    vn = v_i.gather(-2, ord_i.unsqueeze(-1).expand_as(v_i))
+                else:
+                    vn = v_i.gather(-1, ord_i.unsqueeze(-2).expand_as(v_i))
+            m_i.copy_(torch.where(ok3, mn, m_i))
+            v_i.copy_(torch.where(ok3, vn, v_i))
+            q_o.copy_(torch.where(ok3, q_n, q_o))
+
+        c_mv = self._compile_if(_mv_update, m_s.device.type)
+        sum_dim = -1 if side == 'left' else -2
+
+        def run_once():
+            sc = v_s.float().sum(sum_dim)
+            if m_s.is_cuda:
+                torch.backends.cuda.matmul.allow_tf32 = self.tf32_z1
+            ord_i, q1f, q2, z1 = c_s1(c_s, q_s, sc, k_side, compute_dt, kh, exp_off)
+            if m_s.is_cuda:
+                torch.backends.cuda.matmul.allow_tf32 = False
+            u1, mov, rp, lb, pc, ok0 = c_s2(
+                q1f, z1, self.qr_passes, self.polar_mode, compute_dt, tol
+            )
+            if m_s.is_cuda:
+                torch.backends.cuda.matmul.allow_tf32 = True
+            q_n, ok_f, fac = c_s3(
+                q_s, ord_i, q2, u1, mov, rp, lb, pc, ok0, compute_dt, basis_dt
+            )
+            c_mv(m_s, v_s, q_s, q_n, fac, ok_f)
+            ok_buf.copy_(ok_f)
+            if exp_off is not None:
+                exp_off.add_(k_side - kh).remainder_(dim_q - kh)
+
+        keepalive = [t for t in (ok_buf, exp_off) if t is not None]
+        if self.use_cudagraphs and m_s.is_cuda:
+            snap = (m_s.clone(), v_s.clone(), q_s.clone())
+            e_val = int(exp_off.item()) if exp_off is not None else 0
+            prev_tf32 = torch.backends.cuda.matmul.allow_tf32
+            sw = torch.cuda.Stream()
+            sw.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(sw):
+                for _ in range(3):
+                    run_once()
+                    m_s.copy_(snap[0]); v_s.copy_(snap[1]); q_s.copy_(snap[2])
+                    if exp_off is not None:
+                        exp_off.fill_(e_val)
+            torch.cuda.current_stream().wait_stream(sw)
+            torch.cuda.synchronize()
+            g = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(g):
+                run_once()
+            m_s.copy_(snap[0]); v_s.copy_(snap[1]); q_s.copy_(snap[2])
+            if exp_off is not None:
+                exp_off.fill_(e_val)
+            torch.backends.cuda.matmul.allow_tf32 = prev_tf32
+            torch.cuda.synchronize()
+            entry = (g, keepalive, ok_buf, run_once, k_side, kh, exp_off)
+        else:
+            entry = (None, keepalive, ok_buf, run_once, k_side, kh, exp_off)
+        self._proc_1s_runners[gi] = entry
+        return entry
+
+    def _get_or_build_one_sided_qr_runner(self, gi: int, group: dict, s: dict):
+        if gi in self._qr_1s_runners:
+            return self._qr_1s_runners[gi]
+
+        side = group['precond_mode']
+        m_s, v_s, c_s, q_s = s['m'], s['v'], s['c'], s['q']
+        b = m_s.shape[0]
+        compute_dt = group['compute_dtype']
+        ok_buf = torch.empty(b, device=m_s.device, dtype=torch.bool)
+        c_bcgs = self._get_bcgs_fn(group)
+        qv_pol = self.qr_v_policy
+
+        def _mv_update(m_i, v_i, q_o, q_n, o_i, ok_mask):
+            ok3 = ok_mask.view(b, 1, 1)
+            mn = _transport_moment_one_sided(m_i, q_o, q_n, side, compute_dt)
+            if qv_pol == 'dense':
+                vn = _transport_variance_one_sided(v_i, q_o, q_n, side, compute_dt)
+            else:
+                if side == 'left':
+                    vn = v_i.gather(-2, o_i.unsqueeze(-1).expand_as(v_i))
+                else:
+                    vn = v_i.gather(-1, o_i.unsqueeze(-2).expand_as(v_i))
+            m_i.copy_(torch.where(ok3, mn, m_i))
+            v_i.copy_(torch.where(ok3, vn, v_i))
+            q_o.copy_(torch.where(ok3, q_n, q_o))
+
+        c_qmv = self._compile_if(_mv_update, m_s.device.type)
+
+        def run_once():
+            if m_s.is_cuda:
+                torch.backends.cuda.matmul.allow_tf32 = False
+            q_n, o_i, ok_i = c_bcgs(c_s, q_s)
+            if m_s.is_cuda:
+                torch.backends.cuda.matmul.allow_tf32 = True
+            c_qmv(m_s, v_s, q_s, q_n, o_i, ok_i)
+            ok_buf.copy_(ok_i)
+
+        keepalive = [ok_buf]
+        if self.use_cudagraphs and m_s.is_cuda:
+            snap = (m_s.clone(), v_s.clone(), q_s.clone())
+            prev_tf32 = torch.backends.cuda.matmul.allow_tf32
+            sw = torch.cuda.Stream()
+            sw.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(sw):
+                for _ in range(3):
+                    run_once()
+                    m_s.copy_(snap[0]); v_s.copy_(snap[1]); q_s.copy_(snap[2])
+            torch.cuda.current_stream().wait_stream(sw)
+            torch.cuda.synchronize()
+            g = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(g):
+                run_once()
+            m_s.copy_(snap[0]); v_s.copy_(snap[1]); q_s.copy_(snap[2])
+            torch.backends.cuda.matmul.allow_tf32 = prev_tf32
+            torch.cuda.synchronize()
+            entry = (g, keepalive, ok_buf, run_once)
+        else:
+            entry = (None, keepalive, ok_buf, run_once)
+        self._qr_1s_runners[gi] = entry
+        return entry
+
+    def _repair_one_sided_failed_lanes(self, group: dict, s: dict, bad_mask: torch.Tensor, use_vtrans: bool) -> int:
+        side = group['precond_mode']
+        compute_dt, basis_dt = group['compute_dtype'], group['basis_dtype']
+        idxs = bad_mask.nonzero(as_tuple=False).flatten().tolist()
+        prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if s['m'].is_cuda else False
+        if s['m'].is_cuda:
+            torch.backends.cuda.matmul.allow_tf32 = False
+        try:
+            for i in idxs:
+                q_old = s['q'][i:i + 1]
+                q_n, o_i = qr_basis_householder(s['c'][i:i + 1], q_old, basis_dt)
+                mn = _transport_moment_one_sided(s['m'][i:i + 1], q_old, q_n, side, compute_dt)
+                if use_vtrans:
+                    vn = _transport_variance_one_sided(s['v'][i:i + 1], q_old, q_n, side, compute_dt)
+                else:
+                    if side == 'left':
+                        vn = s['v'][i:i + 1].gather(-2, o_i.unsqueeze(-1).expand_as(s['v'][i:i + 1]))
+                    else:
+                        vn = s['v'][i:i + 1].gather(-1, o_i.unsqueeze(-2).expand_as(s['v'][i:i + 1]))
+                s['q'][i].copy_(q_n[0])
+                s['m'][i].copy_(mn[0])
+                s['v'][i].copy_(vn[0])
+        finally:
+            if s['m'].is_cuda:
+                torch.backends.cuda.matmul.allow_tf32 = prev_tf32
+        return len(idxs)
+
+    def _step_partial_one_sided_group(self, group: dict, s: dict, params, age: int,
+                                      do_qr: bool, do_proc: bool, do_ns: bool):
+        side = group['precond_mode']
         beta1, beta2 = group['betas']
         cov_beta = group['shampoo_beta']
         eps, lr, wd = group['eps'], group['lr'], group['weight_decay']
         compute_dt, basis_dt = group['compute_dtype'], group['basis_dtype']
-        state_dt, cov_dt = group['state_dtype'], group['cov_dtype']
-        s = self.state[params[0]]
-        b = len(params)
-        m_d, n_d = params[0].shape
-        dev = params[0].device
-        dim_q = m_d if side == 'left' else n_d
-
-        if not s:
-            s['m'] = torch.zeros(b, m_d, n_d, device=dev, dtype=state_dt)
-            s['v'] = torch.zeros_like(s['m'])
-            grads = tuple(p.grad if p.grad is not None else torch.zeros_like(p) for p in params)
-            gb = torch.stack(grads).to(compute_dt)
-            c0 = torch.zeros(b, dim_q, dim_q, device=dev, dtype=cov_dt)
-            s['c'] = covariance_ema(c0, gb if side == 'left' else gb.transpose(-1, -2), cov_beta)
-            mat = s['c'].float()
-            mat = 0.5 * (mat + mat.transpose(-1, -2))
-            s['q'] = torch.linalg.eigh(mat).eigenvectors.flip(-1).to(basis_dt).contiguous()
-            s['age'] = torch.zeros((), device=dev)
-            return
-
+        state_dt = group['state_dtype']
+        dim_q = s['q'].shape[-1]
         corr = math.sqrt(1.0 - beta2 ** age) / (1.0 - beta1 ** age)
         active = [i for i, p in enumerate(params) if p.grad is not None]
+        proc_fb = 0
+        qr_fb = 0
         for i in active:
             p = params[i]
             g = p.grad.unsqueeze(0).to(compute_dt)
@@ -1096,6 +1517,11 @@ class ProcrustesSOAP(torch.optim.Optimizer):
                         qr_passes=self.qr_passes, polar_mode=self.polar_mode, orth_tol=self.orth_tol,
                     )
                     if not bool(ok.all()):
+                        cause = self._diagnose_single_panel_failure(
+                            s['c'][i:i + 1], q, sc, k_side, compute_dt
+                        )
+                        self.proc_fallback_causes[cause] += 1
+                        proc_fb += 1
                         q_n, order = qr_basis_householder(s['c'][i:i + 1], q, basis_dt)
                 else:
                     q_n, order = qr_basis_householder(s['c'][i:i + 1], q, basis_dt)
@@ -1109,6 +1535,126 @@ class ProcrustesSOAP(torch.optim.Optimizer):
                     else:
                         vn = s['v'][i:i + 1].gather(-1, order.unsqueeze(-2).expand_as(s['v'][i:i + 1]))
                 s['q'][i].copy_(q_n[0]); s['m'][i].copy_(mn[0]); s['v'][i].copy_(vn[0])
+            if do_ns:
+                ns1_polish_one_sided_inplace(s['q'][i:i + 1], compute_dt, basis_dt)
+        return proc_fb, qr_fb
+
+    def _step_one_sided_group(self, gi: int, group: dict, params, age: int,
+                              do_qr: bool, do_proc: bool, do_ns: bool,
+                              pending_repairs: list | None = None,
+                              pending_ns: list | None = None) -> tuple[int, int]:
+        """Batched compiled one-sided preconditioning when one matrix dim exceeds max_precond_dim."""
+        side = group['precond_mode']  # 'left' or 'right'
+        cov_beta = group['shampoo_beta']
+        compute_dt, basis_dt = group['compute_dtype'], group['basis_dtype']
+        state_dt, cov_dt = group['state_dtype'], group['cov_dtype']
+        s = self.state[params[0]]
+        b = len(params)
+        m_d, n_d = params[0].shape
+        dev = params[0].device
+        dim_q = m_d if side == 'left' else n_d
+
+        if not s:
+            s['m'] = torch.zeros(b, m_d, n_d, device=dev, dtype=state_dt)
+            s['v'] = torch.zeros_like(s['m'])
+            grads = tuple(p.grad if p.grad is not None else torch.zeros_like(p) for p in params)
+            gb = torch.stack(grads).to(compute_dt)
+            c0 = torch.zeros(b, dim_q, dim_q, device=dev, dtype=cov_dt)
+            s['c'] = covariance_ema(c0, gb if side == 'left' else gb.transpose(-1, -2), cov_beta)
+            mat = s['c'].float()
+            mat = 0.5 * (mat + mat.transpose(-1, -2))
+            s['q'] = torch.linalg.eigh(mat).eigenvectors.flip(-1).to(basis_dt).contiguous()
+            s['age'] = torch.zeros((), device=dev, dtype=FP32)
+            s['lr'] = torch.tensor(group['lr'], device=dev, dtype=FP32)
+            return 0, 0
+
+        if any(p.grad is None for p in params):
+            return self._step_partial_one_sided_group(group, s, params, age, do_qr, do_proc, do_ns)
+
+        grads = tuple(p.grad for p in params)
+        s['age'].fill_(age)
+        s['lr'].fill_(group['lr'])
+        self._get_ordinary_one_sided_fn(group)(
+            params, grads, s['m'], s['v'], s['c'], s['q'], s['age'], s['lr']
+        )
+
+        grp_proc = do_proc
+        grp_qr = do_qr
+        k_side = _panel_width(dim_q, self.panel_frac)
+        if grp_proc and k_side == 0:
+            grp_proc, grp_qr = False, True
+
+        proc_fb = 0
+        qr_fb = 0
+        prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if torch.cuda.is_available() else False
+        if grp_qr:
+            use_bcgs = (self.qr_backend == 'bcgs2') and (dim_q % self.bcgs2_panels == 0) and (dim_q >= 64)
+            if use_bcgs:
+                g_qr, _, ok_buf, run_qr = self._get_or_build_one_sided_qr_runner(gi, group, s)
+                if g_qr is not None:
+                    g_qr.replay()
+                else:
+                    run_qr()
+                    if s['m'].is_cuda:
+                        torch.backends.cuda.matmul.allow_tf32 = prev_tf32
+                if pending_repairs is not None:
+                    pending_repairs.append(('1s_qr', group, s, ok_buf))
+                else:
+                    bad = ~ok_buf
+                    if bool(bad.any()):
+                        qr_fb += self._repair_one_sided_failed_lanes(
+                            group, s, bad, use_vtrans=(self.qr_v_policy == 'dense')
+                        )
+            else:
+                if s['m'].is_cuda:
+                    torch.backends.cuda.matmul.allow_tf32 = False
+                q_n, o_i = qr_basis_householder(s['c'], s['q'], basis_dt)
+                if s['m'].is_cuda:
+                    torch.backends.cuda.matmul.allow_tf32 = prev_tf32
+                mn = _transport_moment_one_sided(s['m'], s['q'], q_n, side, compute_dt)
+                if self.qr_v_policy == 'dense':
+                    vn = _transport_variance_one_sided(s['v'], s['q'], q_n, side, compute_dt)
+                else:
+                    if side == 'left':
+                        vn = s['v'].gather(-2, o_i.unsqueeze(-1).expand_as(s['v']))
+                    else:
+                        vn = s['v'].gather(-1, o_i.unsqueeze(-2).expand_as(s['v']))
+                s['q'].copy_(q_n); s['m'].copy_(mn); s['v'].copy_(vn)
+        elif grp_proc:
+            g_pr, _, ok_buf, run_pr, k_w, kh_w, exp_off_w = self._get_or_build_one_sided_proc_runner(gi, group, s)
+            if g_pr is not None:
+                g_pr.replay()
+            else:
+                run_pr()
+                if s['m'].is_cuda:
+                    torch.backends.cuda.matmul.allow_tf32 = prev_tf32
+            if pending_repairs is not None:
+                pending_repairs.append(('1s_proc', group, s, ok_buf, side, dim_q, k_w, kh_w, exp_off_w, compute_dt))
+            else:
+                bad = ~ok_buf
+                if bool(bad.any()):
+                    sum_dim = -1 if side == 'left' else -2
+                    sc_all = s['v'].float().sum(sum_dim)
+                    eo_prev = (
+                        (exp_off_w - (k_w - kh_w)).remainder(dim_q - kh_w)
+                        if (exp_off_w is not None and kh_w > 0) else None
+                    )
+                    for idx in bad.nonzero(as_tuple=False).flatten().tolist():
+                        cause = self._diagnose_single_panel_failure(
+                            s['c'][idx:idx + 1], s['q'][idx:idx + 1], sc_all[idx:idx + 1],
+                            k_w, compute_dt, k_head=kh_w, exp_off=eo_prev,
+                        )
+                        self.proc_fallback_causes[cause] += 1
+                    proc_fb += self._repair_one_sided_failed_lanes(
+                        group, s, bad, use_vtrans=(self.panel_v_policy in ('structured', 'dense'))
+                    )
+
+        if do_ns:
+            if pending_ns is not None:
+                pending_ns.append(('1s', group, s))
+            else:
+                self._get_ns_one_sided_fn(group)(s['q'])
+        return proc_fb, qr_fb
 
     def _step_adamw_group(self, group: dict, params, age: int):
         """Decoupled AdamW fallback for non-2D, precondition=False, or oversized parameters."""
@@ -1176,6 +1722,8 @@ class ProcrustesSOAP(torch.optim.Optimizer):
         proc_fb_this_call = 0
         qr_fb_this_call = 0
         prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if torch.cuda.is_available() else False
+        pending_repairs: list = []
+        pending_ns: list = []
 
         try:
             for gi, group in enumerate(self.param_groups):
@@ -1187,7 +1735,12 @@ class ProcrustesSOAP(torch.optim.Optimizer):
                     self._step_adamw_group(group, params, age)
                     continue
                 if mode in ('left', 'right'):
-                    self._step_one_sided_group(group, params, age, do_qr, do_proc)
+                    p_fb, q_fb = self._step_one_sided_group(
+                        gi, group, params, age, do_qr, do_proc, do_ns,
+                        pending_repairs=pending_repairs, pending_ns=pending_ns,
+                    )
+                    proc_fb_this_call += p_fb
+                    qr_fb_this_call += q_fb
                     continue
 
                 # Standard dense two-sided batched path
@@ -1253,11 +1806,7 @@ class ProcrustesSOAP(torch.optim.Optimizer):
                             run_qr()
                             if s['m'].is_cuda:
                                 torch.backends.cuda.matmul.allow_tf32 = prev_tf32
-                        bad = ~(ok_l_b & ok_r_b)
-                        if bool(bad.any()):
-                            qr_fb_this_call += self._repair_failed_lanes_householder(
-                                group, s, bad, use_vtrans=(self.qr_v_policy == 'dense')
-                            )
+                        pending_repairs.append(('2s_qr', group, s, ok_l_b, ok_r_b))
                     else:
                         compute_dt, basis_dt = group['compute_dtype'], group['basis_dtype']
                         if s['m'].is_cuda:
@@ -1283,13 +1832,91 @@ class ProcrustesSOAP(torch.optim.Optimizer):
                         run_pr()
                         if s['m'].is_cuda:
                             torch.backends.cuda.matmul.allow_tf32 = prev_tf32
-                    bad = ~(ok_l_b & ok_r_b)
-                    if bool(bad.any()):
-                        proc_fb_this_call += self._repair_failed_lanes_householder(
-                            group, s, bad, use_vtrans=(self.panel_v_policy in ('structured', 'dense'))
-                        )
+                    pending_repairs.append(('2s_proc', gi, group, s, params, ok_l_b, ok_r_b))
 
                 if do_ns:
+                    pending_ns.append(('2s', group, s))
+
+            # Single consolidated CPU-GPU guard sync across all refreshed groups per step.
+            if pending_repairs:
+                ok_tensors = [
+                    item[3] if item[0].startswith('1s_')
+                    else ((item[3] & item[4]) if item[0] == '2s_qr' else (item[5] & item[6]))
+                    for item in pending_repairs
+                ]
+                if not bool(torch.cat(ok_tensors).all()):
+                    for item in pending_repairs:
+                        kind = item[0]
+                        if kind == '1s_qr':
+                            _, group, s, ok_buf = item
+                            bad = ~ok_buf
+                            if bool(bad.any()):
+                                qr_fb_this_call += self._repair_one_sided_failed_lanes(
+                                    group, s, bad, use_vtrans=(self.qr_v_policy == 'dense')
+                                )
+                        elif kind == '1s_proc':
+                            _, group, s, ok_buf, side, dim_q, k_w, kh_w, exp_off_w, compute_dt = item
+                            bad = ~ok_buf
+                            if bool(bad.any()):
+                                sum_dim = -1 if side == 'left' else -2
+                                sc_all = s['v'].float().sum(sum_dim)
+                                eo_prev = (
+                                    (exp_off_w - (k_w - kh_w)).remainder(dim_q - kh_w)
+                                    if (exp_off_w is not None and kh_w > 0) else None
+                                )
+                                for idx in bad.nonzero(as_tuple=False).flatten().tolist():
+                                    cause = self._diagnose_single_panel_failure(
+                                        s['c'][idx:idx + 1], s['q'][idx:idx + 1], sc_all[idx:idx + 1],
+                                        k_w, compute_dt, k_head=kh_w, exp_off=eo_prev,
+                                    )
+                                    self.proc_fallback_causes[cause] += 1
+                                proc_fb_this_call += self._repair_one_sided_failed_lanes(
+                                    group, s, bad, use_vtrans=(self.panel_v_policy in ('structured', 'dense'))
+                                )
+                        elif kind == '2s_qr':
+                            _, group, s, ok_l_b, ok_r_b = item
+                            bad = ~(ok_l_b & ok_r_b)
+                            if bool(bad.any()):
+                                qr_fb_this_call += self._repair_failed_lanes_householder(
+                                    group, s, bad, use_vtrans=(self.qr_v_policy == 'dense')
+                                )
+                        else:  # '2s_proc'
+                            _, gi, group, s, params, ok_l_b, ok_r_b = item
+                            bad = ~(ok_l_b & ok_r_b)
+                            if bool(bad.any()):
+                                compute_dt = group['compute_dtype']
+                                m_d, n_d = params[0].shape
+                                k_l = _panel_width(m_d, self.panel_frac)
+                                k_r = _panel_width(n_d, self.panel_frac)
+                                kh_l = _explorer_k_head(k_l, self.explorer_frac)
+                                kh_r = _explorer_k_head(k_r, self.explorer_frac)
+                                eo_l = self._exp_offset_tensors.get((gi, 'l'))
+                                eo_r = self._exp_offset_tensors.get((gi, 'r')) if m_d != n_d else eo_l
+                                sc_l_all = s['v'].float().sum(-1)
+                                sc_r_all = s['v'].float().sum(-2)
+                                for idx in bad.nonzero(as_tuple=False).flatten().tolist():
+                                    if not bool(ok_l_b[idx]):
+                                        eo_l_prev = ((eo_l - (k_l - kh_l)).remainder(m_d - kh_l) if (eo_l is not None and kh_l > 0) else None)
+                                        cause_l = self._diagnose_single_panel_failure(
+                                            s['cl'][idx:idx + 1], s['ql'][idx:idx + 1], sc_l_all[idx:idx + 1],
+                                            k_l, compute_dt, k_head=kh_l, exp_off=eo_l_prev,
+                                        )
+                                        self.proc_fallback_causes[cause_l] += 1
+                                    if not bool(ok_r_b[idx]):
+                                        eo_r_prev = ((eo_r - (k_r - kh_r)).remainder(n_d - kh_r) if (eo_r is not None and kh_r > 0) else None)
+                                        cause_r = self._diagnose_single_panel_failure(
+                                            s['cr'][idx:idx + 1], s['qr'][idx:idx + 1], sc_r_all[idx:idx + 1],
+                                            k_r, compute_dt, k_head=kh_r, exp_off=eo_r_prev,
+                                        )
+                                        self.proc_fallback_causes[cause_r] += 1
+                                proc_fb_this_call += self._repair_failed_lanes_householder(
+                                    group, s, bad, use_vtrans=(self.panel_v_policy in ('structured', 'dense'))
+                                )
+
+            for ns_kind, group, s in pending_ns:
+                if ns_kind == '1s':
+                    self._get_ns_one_sided_fn(group)(s['q'])
+                else:
                     self._get_ns_fn(group)(s['ql'], s['qr'])
         finally:
             if torch.cuda.is_available():
@@ -1315,6 +1942,10 @@ class ProcrustesSOAP(torch.optim.Optimizer):
 
     def state_dict(self):
         result = super().state_dict()
+        exp_offsets = {
+            f'{gi}:{tag}': int(t.item())
+            for (gi, tag), t in self._exp_offset_tensors.items()
+        }
         result['procrustes_soap_meta'] = dict(
             version=1,
             call=self.call,
@@ -1330,10 +1961,14 @@ class ProcrustesSOAP(torch.optim.Optimizer):
             bcgs2_panels=self.bcgs2_panels,
             orth_tol=self.orth_tol,
             max_precond_dim=self.max_precond_dim,
+            explorer_frac=self.explorer_frac,
+            tf32_z1=self.tf32_z1,
             group_modes=[g['precond_mode'] for g in self.param_groups],
             group_shapes=[[list(p.shape) for p in g['params']] for g in self.param_groups],
             proc_refresh_log=[dict(r) for r in self.proc_refresh_log],
             qr_refresh_log=[dict(r) for r in self.qr_refresh_log],
+            proc_fallback_causes=dict(self.proc_fallback_causes),
+            exp_offsets=exp_offsets,
         )
         return result
 
@@ -1348,6 +1983,14 @@ class ProcrustesSOAP(torch.optim.Optimizer):
         ):
             if meta.get(field) != getattr(self, field):
                 raise ValueError(f'Checkpoint policy mismatch on {field}: {meta.get(field)} vs {getattr(self, field)}')
+        if float(meta.get('explorer_frac', 0.0)) != self.explorer_frac:
+            raise ValueError(
+                f'Checkpoint policy mismatch on explorer_frac: {meta.get("explorer_frac", 0.0)} vs {self.explorer_frac}'
+            )
+        if 'tf32_z1' in meta and bool(meta['tf32_z1']) != self.tf32_z1:
+            raise ValueError(
+                f'Checkpoint policy mismatch on tf32_z1: {meta["tf32_z1"]} vs {self.tf32_z1}'
+            )
         cur_modes = [g['precond_mode'] for g in self.param_groups]
         cur_shapes = [[list(p.shape) for p in g['params']] for g in self.param_groups]
         if meta.get('group_modes') != cur_modes or meta.get('group_shapes') != cur_shapes:
@@ -1363,9 +2006,19 @@ class ProcrustesSOAP(torch.optim.Optimizer):
         self.call = int(meta['call'])
         self.proc_refresh_log = [dict(r) for r in meta.get('proc_refresh_log', [])]
         self.qr_refresh_log = [dict(r) for r in meta.get('qr_refresh_log', [])]
+        saved_causes = meta.get('proc_fallback_causes') or {}
+        for ck in self.proc_fallback_causes:
+            self.proc_fallback_causes[ck] = int(saved_causes.get(ck, 0))
+        self._exp_offsets = {}
+        for key_str, val in (meta.get('exp_offsets') or {}).items():
+            gi_str, tag = key_str.split(':', 1)
+            self._exp_offsets[(int(gi_str), tag)] = int(val)
+        self._exp_offset_tensors.clear()
         # Clear captured CUDA graphs & square views so they re-bind cleanly to reloaded buffers
         self._proc_graphs.clear()
         self._qr_graphs.clear()
+        self._proc_1s_runners.clear()
+        self._qr_1s_runners.clear()
         self._sq_backing.clear()
 
         for gi, group in enumerate(self.param_groups):
@@ -1374,6 +2027,7 @@ class ProcrustesSOAP(torch.optim.Optimizer):
             if not s:
                 continue
             mode = group['precond_mode']
+            dev = params[0].device
             s['m'] = s['m'].to(group['state_dtype']).contiguous()
             s['v'] = s['v'].to(group['state_dtype']).contiguous()
             if mode == 'two_sided':
@@ -1396,3 +2050,7 @@ class ProcrustesSOAP(torch.optim.Optimizer):
             elif mode in ('left', 'right'):
                 s['c'] = s['c'].to(group['cov_dtype']).contiguous()
                 s['q'] = s['q'].to(group['basis_dtype']).contiguous()
+                if 'age' not in s:
+                    s['age'] = torch.zeros((), device=dev, dtype=FP32)
+                if 'lr' not in s:
+                    s['lr'] = torch.tensor(group['lr'], device=dev, dtype=FP32)

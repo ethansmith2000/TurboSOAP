@@ -39,7 +39,7 @@ import math
 
 import torch
 
-from procrustes_soap import BF16, FP32, cholqr_shifted_guarded, mm32
+from procrustes_soap import BF16, FP32, _apply_param_update, cholqr_shifted_guarded, mm32
 
 
 # -----------------------------------------------------------------------------
@@ -53,7 +53,7 @@ def _apply_woodbury_left(
     out_dtype: torch.dtype,
 ) -> torch.Tensor:
     """Apply (tau I + Q_r diag(diff_w) Q_r^T) @ X in O(mnr)."""
-    qx = torch.bmm(q_r.transpose(-1, -2), x).float()
+    qx = mm32(q_r.transpose(-1, -2), x)
     qx = qx * diff_w.unsqueeze(-1)
     out = x.float() * tau.view(-1, 1, 1) + mm32(q_r, qx.to(out_dtype))
     return out.to(out_dtype)
@@ -67,7 +67,7 @@ def _apply_woodbury_right(
     out_dtype: torch.dtype,
 ) -> torch.Tensor:
     """Apply X @ (tau I + Q_r diag(diff_w) Q_r^T) in O(mnr)."""
-    xq = torch.bmm(x, q_r).float()
+    xq = mm32(x, q_r)
     xq = xq * diff_w.unsqueeze(-2)
     out = x.float() * tau.view(-1, 1, 1) + mm32(xq.to(out_dtype), q_r.transpose(-1, -2))
     return out.to(out_dtype)
@@ -80,22 +80,22 @@ def _ord_spikeflat_kl(
     rms_cap: float, weight_decay: float, state_dtype: torch.dtype,
 ):
     """Compiled fullgraph ordinary step for zero-V Spike-and-Flat Woodbury KL-Shampoo."""
-    p, g = torch.stack(params), torch.stack(grads)
-    b, m_d, n_d = p.shape
+    g = torch.stack(grads)
+    b, m_d, n_d = g.shape
     gf = g.float()
     gs = g.to(state_dtype)
     mf = beta1 * m.float() + (1.0 - beta1) * gf
-    bc1 = 1.0 - beta1 ** age
+    bc1_inv = 1.0 / (1.0 - beta1 ** age)
 
-    ql = ql_ext[:, :, :r_l]
-    qr = qr_ext[:, :, :r_r]
+    ql = ql_ext[:, :, :r_l].contiguous()
+    qr = qr_ext[:, :, :r_r].contiguous()
     pm = _apply_woodbury_left(mf.to(state_dtype), ql, d_l, tau_l, state_dtype)
-    u = _apply_woodbury_right(pm, qr, d_r, tau_r, state_dtype).float() / bc1
+    u = _apply_woodbury_right(pm, qr, d_r, tau_r, state_dtype).float() * bc1_inv
     if rms_cap > 0.0:
         u_rms = u.square().mean(dim=(1, 2)).sqrt().clamp_min(1e-12)
         cap_scale = torch.minimum(torch.ones_like(u_rms), rms_cap / u_rms)
         u = u * cap_scale.view(b, 1, 1)
-    p.copy_((p - lr * u) * (1.0 - lr * weight_decay))
+    _apply_param_update(params, u, lr, 1.0 - lr * weight_decay)
     m.copy_(mf.to(state_dtype))
 
     gpr = _apply_woodbury_right(gs, qr, d_r, tau_r, state_dtype)
@@ -108,9 +108,6 @@ def _ord_spikeflat_kl(
     yr.mul_(cov_beta).add_(mm32(plg.transpose(-1, -2), plg_q), alpha=(1.0 - cov_beta) / float(m_d))
     tr_r.mul_(cov_beta).add_(plg.float().square().sum(dim=(1, 2)), alpha=(1.0 - cov_beta) / float(m_d))
 
-    for parameter, value in zip(params, p.unbind(0)):
-        parameter.copy_(value)
-
 
 def _ord_spikeflat_kl_adam_sandwich(
     params, grads, m, v, yl, ql_ext, d_l, tau_l, tr_l,
@@ -119,30 +116,30 @@ def _ord_spikeflat_kl_adam_sandwich(
     eps: float, rms_cap: float, weight_decay: float, state_dtype: torch.dtype,
 ):
     """Compiled fullgraph ordinary step for Adam-first V^{-1/4} SPD-sandwich Spike-and-Flat KL."""
-    p, g = torch.stack(params), torch.stack(grads)
-    b, m_d, n_d = p.shape
+    g = torch.stack(grads)
+    b, m_d, n_d = g.shape
     gf = g.float()
     mf = beta1 * m.float() + (1.0 - beta1) * gf
     vf = beta2 * v.float() + (1.0 - beta2) * gf.square()
-    bc1 = 1.0 - beta1 ** age
-    bc2 = 1.0 - beta2 ** age
-    v_sqrt = (vf / bc2).sqrt() + eps
-    v_q = v_sqrt.sqrt()  # (v / bc2)^{1/4}
+    bc1_inv = 1.0 / (1.0 - beta1 ** age)
+    bc2_inv = 1.0 / (1.0 - beta2 ** age)
+    v_inv = ((vf * bc2_inv).sqrt() + eps).reciprocal()
+    v_q_inv = v_inv.sqrt()
 
-    ql = ql_ext[:, :, :r_l]
-    qr = qr_ext[:, :, :r_r]
-    ms = ((mf / bc1) / v_q).to(state_dtype)
+    ql = ql_ext[:, :, :r_l].contiguous()
+    qr = qr_ext[:, :, :r_r].contiguous()
+    ms = ((mf * bc1_inv) * v_q_inv).to(state_dtype)
     pm = _apply_woodbury_left(ms, ql, d_l, tau_l, state_dtype)
-    u = _apply_woodbury_right(pm, qr, d_r, tau_r, state_dtype).float() / v_q
+    u = _apply_woodbury_right(pm, qr, d_r, tau_r, state_dtype).float() * v_q_inv
     if rms_cap > 0.0:
         u_rms = u.square().mean(dim=(1, 2)).sqrt().clamp_min(1e-12)
         cap_scale = torch.minimum(torch.ones_like(u_rms), rms_cap / u_rms)
         u = u * cap_scale.view(b, 1, 1)
-    p.copy_((p - lr * u) * (1.0 - lr * weight_decay))
+    _apply_param_update(params, u, lr, 1.0 - lr * weight_decay)
     m.copy_(mf.to(state_dtype))
     v.copy_(vf.to(state_dtype))
 
-    gt = (gf / v_sqrt).to(state_dtype)
+    gt = (gf * v_inv).to(state_dtype)
     gpr = _apply_woodbury_right(gt, qr, d_r, tau_r, state_dtype)
     plg = _apply_woodbury_left(gt, ql, d_l, tau_l, state_dtype)
     gpr_q = torch.bmm(gpr.transpose(-1, -2), ql_ext)
@@ -153,8 +150,87 @@ def _ord_spikeflat_kl_adam_sandwich(
     yr.mul_(cov_beta).add_(mm32(plg.transpose(-1, -2), plg_q), alpha=(1.0 - cov_beta) / float(m_d))
     tr_r.mul_(cov_beta).add_(plg.float().square().sum(dim=(1, 2)), alpha=(1.0 - cov_beta) / float(m_d))
 
-    for parameter, value in zip(params, p.unbind(0)):
-        parameter.copy_(value)
+
+def _ord_spikeflat_kl_factored_sandwich(
+    params, grads, m, vr, vc, yl, ql_ext, d_l, tau_l, tr_l,
+    yr, qr_ext, d_r, tau_r, tr_r, age, lr, *,
+    r_l: int, r_r: int, beta1: float, beta2: float, cov_beta: float,
+    eps: float, rms_cap: float, weight_decay: float, state_dtype: torch.dtype,
+):
+    """Compiled fullgraph ordinary step for Adafactor row/col factored-V V^{-1/4} sandwich Spike-and-Flat KL."""
+    g = torch.stack(grads)
+    b, m_d, n_d = g.shape
+    gf = g.float()
+    mf = beta1 * m.float() + (1.0 - beta1) * gf
+    gf_sq = gf.square()
+    vrf = beta2 * vr + (1.0 - beta2) * gf_sq.mean(dim=-1)
+    vcf = beta2 * vc + (1.0 - beta2) * gf_sq.mean(dim=-2)
+    bc1_inv = 1.0 / (1.0 - beta1 ** age)
+    bc2_inv = 1.0 / (1.0 - beta2 ** age)
+    vr_hat = vrf * bc2_inv
+    vc_hat = vcf * bc2_inv
+    v_mean = vr_hat.mean(dim=-1, keepdim=True).clamp_min(1e-30)
+    sr = (vr_hat / v_mean).sqrt().unsqueeze(-1)
+    sc = vc_hat.sqrt().unsqueeze(-2)
+    v_inv = (sr * sc + eps).reciprocal()
+    v_q_inv = v_inv.sqrt()
+
+    ql = ql_ext[:, :, :r_l].contiguous()
+    qr = qr_ext[:, :, :r_r].contiguous()
+    ms = ((mf * bc1_inv) * v_q_inv).to(state_dtype)
+    pm = _apply_woodbury_left(ms, ql, d_l, tau_l, state_dtype)
+    u = _apply_woodbury_right(pm, qr, d_r, tau_r, state_dtype).float() * v_q_inv
+    if rms_cap > 0.0:
+        u_rms = u.square().mean(dim=(1, 2)).sqrt().clamp_min(1e-12)
+        cap_scale = torch.minimum(torch.ones_like(u_rms), rms_cap / u_rms)
+        u = u * cap_scale.view(b, 1, 1)
+    _apply_param_update(params, u, lr, 1.0 - lr * weight_decay)
+    m.copy_(mf.to(state_dtype))
+    vr.copy_(vrf)
+    vc.copy_(vcf)
+
+    gt = (gf * v_inv).to(state_dtype)
+    gpr = _apply_woodbury_right(gt, qr, d_r, tau_r, state_dtype)
+    plg = _apply_woodbury_left(gt, ql, d_l, tau_l, state_dtype)
+    gpr_q = torch.bmm(gpr.transpose(-1, -2), ql_ext)
+    yl.mul_(cov_beta).add_(mm32(gpr, gpr_q), alpha=(1.0 - cov_beta) / float(n_d))
+    tr_l.mul_(cov_beta).add_(gpr.float().square().sum(dim=(1, 2)), alpha=(1.0 - cov_beta) / float(n_d))
+
+    plg_q = torch.bmm(plg, qr_ext)
+    yr.mul_(cov_beta).add_(mm32(plg.transpose(-1, -2), plg_q), alpha=(1.0 - cov_beta) / float(m_d))
+    tr_r.mul_(cov_beta).add_(plg.float().square().sum(dim=(1, 2)), alpha=(1.0 - cov_beta) / float(m_d))
+
+
+def _ord_spikeflat_kl_factored_identity(
+    params, grads, m, vr, vc, age, lr, *,
+    beta1: float, beta2: float, eps: float, rms_cap: float,
+    weight_decay: float, state_dtype: torch.dtype,
+):
+    """Compiled fullgraph ordinary step for Factored-V identity control (P_L = P_R = I)."""
+    g = torch.stack(grads)
+    b = g.shape[0]
+    gf = g.float()
+    mf = beta1 * m.float() + (1.0 - beta1) * gf
+    gf_sq = gf.square()
+    vrf = beta2 * vr + (1.0 - beta2) * gf_sq.mean(dim=-1)
+    vcf = beta2 * vc + (1.0 - beta2) * gf_sq.mean(dim=-2)
+    bc1_inv = 1.0 / (1.0 - beta1 ** age)
+    bc2_inv = 1.0 / (1.0 - beta2 ** age)
+    vr_hat = vrf * bc2_inv
+    vc_hat = vcf * bc2_inv
+    v_mean = vr_hat.mean(dim=-1, keepdim=True).clamp_min(1e-30)
+    sr = (vr_hat / v_mean).sqrt().unsqueeze(-1)
+    sc = vc_hat.sqrt().unsqueeze(-2)
+    v_inv = (sr * sc + eps).reciprocal()
+    u = (mf * bc1_inv) * v_inv
+    if rms_cap > 0.0:
+        u_rms = u.square().mean(dim=(1, 2)).sqrt().clamp_min(1e-12)
+        cap_scale = torch.minimum(torch.ones_like(u_rms), rms_cap / u_rms)
+        u = u * cap_scale.view(b, 1, 1)
+    _apply_param_update(params, u, lr, 1.0 - lr * weight_decay)
+    m.copy_(mf.to(state_dtype))
+    vr.copy_(vrf)
+    vc.copy_(vcf)
 
 
 def woodbury_params_from_sketch(
@@ -181,6 +257,64 @@ def woodbury_params_from_sketch(
     return diff_w.contiguous(), tau.contiguous()
 
 
+def _post_qr_transport_and_ritz(
+    y_ord: torch.Tensor,
+    q_ord: torch.Tensor,
+    u_new: torch.Tensor,
+    ok: torch.Tensor,
+    tr: torch.Tensor | None,
+    *,
+    dim: int,
+    eps_rel: float,
+    sketch_transport: str,
+    use_ritz: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Graphable post-QR sketch transport (proj or Cholesky-Nystrom) + optional full-subspace Ritz."""
+    t_ext = torch.bmm(q_ord.transpose(-1, -2), u_new)
+    y_proj = torch.bmm(y_ord, t_ext)
+    b_sz, _, s_ext = y_ord.shape
+
+    if sketch_transport == 'nystrom' and s_ext < dim and tr is not None:
+        eye_s = torch.eye(s_ext, device=y_ord.device, dtype=FP32)
+        qt_y = torch.bmm(q_ord.transpose(-1, -2), y_ord)
+        b_sym = 0.5 * (qt_y + qt_y.transpose(-1, -2))
+        delta = (eps_rel * (tr.clamp_min(0.0) / float(dim))).clamp_min(1e-12)
+        b_reg = b_sym + delta.view(b_sz, 1, 1) * eye_s
+        l_mat, info = torch.linalg.cholesky_ex(b_reg, upper=False, check_errors=False)
+        ok_c = ok & (info == 0)
+        l_safe = torch.where(ok_c.view(b_sz, 1, 1), l_mat, eye_s)
+        sol = torch.cholesky_solve(torch.bmm(y_ord.transpose(-1, -2), u_new), l_safe, upper=False)
+        y_nys = torch.bmm(y_ord, sol)
+        yl_inv = torch.linalg.solve_triangular(l_safe, y_ord.transpose(-1, -2), upper=False)
+        tr_nys = yl_inv.square().sum(dim=(-2, -1))
+        tail_rem = ((tr.clamp_min(0.0) - tr_nys) / float(dim - s_ext)).clamp_min(0.0)
+        e_res = u_new - torch.bmm(q_ord, t_ext)
+        y_cand = y_nys + tail_rem.view(b_sz, 1, 1) * e_res
+        y_new = torch.where(ok_c.view(b_sz, 1, 1), y_cand, y_proj)
+    else:
+        y_new = y_proj
+
+    if use_ritz:
+        eye_s = torch.eye(s_ext, device=y_new.device, dtype=FP32)
+        ut_y = torch.bmm(u_new.transpose(-1, -2), y_new)
+        b_s = 0.5 * (ut_y + ut_y.transpose(-1, -2))
+        ok_bs = ok & torch.isfinite(b_s).flatten(1).all(dim=1)
+        tie_break = torch.arange(s_ext, 0, -1, device=y_new.device, dtype=FP32).diag()
+        b_s_safe = torch.where(ok_bs.view(b_sz, 1, 1), b_s, tie_break.unsqueeze(0))
+        _, r_vecs = torch.linalg.eigh(b_s_safe)
+        r_desc = r_vecs.flip(-1)
+        idx_max = r_desc.abs().argmax(dim=-2, keepdim=True)
+        sgn = torch.where(r_desc.gather(-2, idx_max) >= 0, 1.0, -1.0)
+        r_desc = r_desc * sgn
+        ok_r = ok_bs & torch.isfinite(r_desc).flatten(1).all(dim=1)
+        r_rot = torch.where(ok_r.view(b_sz, 1, 1), r_desc, eye_s.unsqueeze(0))
+        u_new = torch.bmm(u_new, r_rot)
+        y_new = torch.bmm(y_new, r_rot)
+        ok = ok & ok_r
+
+    return u_new, y_new, ok
+
+
 def _refresh_factor_graphable(
     y_ext: torch.Tensor,
     q_ext: torch.Tensor,
@@ -188,8 +322,12 @@ def _refresh_factor_graphable(
     state_dtype: torch.dtype,
     qr_passes: int,
     orth_tol: float,
+    tr: torch.Tensor | None = None,
+    eps_rel: float = 1e-3,
+    sketch_transport: str = 'proj',
+    use_ritz: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Graphable sorted guarded sCholQR(2 or 3) + trans_Y sketch update (zero CPU syncs)."""
+    """Graphable sorted guarded sCholQR(2 or 3) + sketch transport + optional Ritz (zero CPU syncs)."""
     qf = q_ext.float()
     scores = (qf * y_ext).sum(dim=-2)
     order = scores.argsort(dim=-1, descending=True)
@@ -197,8 +335,15 @@ def _refresh_factor_graphable(
     y_ord = y_ext.gather(-1, idx)
     q_ord = qf.gather(-1, idx)
     u_new, ok, _ = cholqr_shifted_guarded(y_ord, passes=qr_passes, orth_tol=orth_tol)
-    t_ext = torch.bmm(q_ord.transpose(-1, -2), u_new)
-    y_new = torch.bmm(y_ord, t_ext)
+    if sketch_transport == 'proj' and not use_ritz:
+        t_ext = torch.bmm(q_ord.transpose(-1, -2), u_new)
+        y_new = torch.bmm(y_ord, t_ext)
+    else:
+        u_new, y_new, ok = _post_qr_transport_and_ritz(
+            y_ord, q_ord, u_new, ok, tr,
+            dim=y_ext.shape[-2], eps_rel=eps_rel,
+            sketch_transport=sketch_transport, use_ritz=use_ritz,
+        )
     return u_new.to(state_dtype).contiguous(), y_new.contiguous(), ok
 
 
@@ -210,6 +355,7 @@ def _refresh_spikeflat_pair(
     bc2: torch.Tensor, *,
     r_l: int, r_r: int, m_d: int, n_d: int,
     eps_rel: float, qr_passes: int, orth_tol: float, state_dtype: torch.dtype, stack_lr: bool,
+    sketch_transport: str = 'proj', use_ritz: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compiled fullgraph Spike-and-Flat pair refresh with safe lane-masked writes."""
     mean_l = (tr_l / float(m_d)).clamp_min(1e-24)
@@ -224,18 +370,22 @@ def _refresh_spikeflat_pair(
         b = yl.shape[0]
         y_cat = torch.cat([yl_b, yr_b], dim=0)
         q_cat = torch.cat([ql_ext, qr_ext], dim=0)
+        tr_cat = torch.cat([tr_lb, tr_rb], dim=0)
         u_cat, y_cat_n, ok_cat = _refresh_factor_graphable(
-            y_cat, q_cat, state_dtype=state_dtype, qr_passes=qr_passes, orth_tol=orth_tol
+            y_cat, q_cat, state_dtype=state_dtype, qr_passes=qr_passes, orth_tol=orth_tol,
+            tr=tr_cat, eps_rel=eps_rel, sketch_transport=sketch_transport, use_ritz=use_ritz,
         )
         ql_n, qr_n = u_cat[:b], u_cat[b:]
         yl_n, yr_n = y_cat_n[:b], y_cat_n[b:]
         ok_l, ok_r = ok_cat[:b], ok_cat[b:]
     else:
         ql_n, yl_n, ok_l = _refresh_factor_graphable(
-            yl_b, ql_ext, state_dtype=state_dtype, qr_passes=qr_passes, orth_tol=orth_tol
+            yl_b, ql_ext, state_dtype=state_dtype, qr_passes=qr_passes, orth_tol=orth_tol,
+            tr=tr_lb, eps_rel=eps_rel, sketch_transport=sketch_transport, use_ritz=use_ritz,
         )
         qr_n, yr_n, ok_r = _refresh_factor_graphable(
-            yr_b, qr_ext, state_dtype=state_dtype, qr_passes=qr_passes, orth_tol=orth_tol
+            yr_b, qr_ext, state_dtype=state_dtype, qr_passes=qr_passes, orth_tol=orth_tol,
+            tr=tr_rb, eps_rel=eps_rel, sketch_transport=sketch_transport, use_ritz=use_ritz,
         )
 
     d_ln, tau_ln = woodbury_params_from_sketch(
@@ -351,9 +501,14 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
         eps_rel: float = 1e-3,
         rms_cap: float | None = 1.0,
         adam_sandwich: bool = True,
+        sandwich_mode: str | None = None,
+        identity_whiteners: bool = False,
         split_fused: str = 'none',
         qr_passes: int = 3,
         orth_tol: float = 1e-2,
+        tf32_refresh: bool = False,
+        sketch_transport: str = 'proj',
+        use_ritz: bool = False,
         state_dtype: torch.dtype = BF16,
         compile_kernels: bool = True,
     ):
@@ -367,10 +522,20 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
             raise ValueError(f'rank_cap must be >= 1, got {rank_cap}')
         if oversample < 0:
             raise ValueError(f'oversample must be >= 0, got {oversample}')
+        if sandwich_mode is None:
+            resolved_sandwich = 'dense' if bool(adam_sandwich) else 'none'
+        else:
+            if sandwich_mode not in ('dense', 'factored', 'none'):
+                raise ValueError(f"sandwich_mode must be 'dense', 'factored', or 'none', got {sandwich_mode!r}")
+            resolved_sandwich = str(sandwich_mode)
+        if bool(identity_whiteners) and resolved_sandwich != 'factored':
+            raise ValueError("identity_whiteners=True requires sandwich_mode='factored'")
         if split_fused not in ('none', 'qkv_only', 'unfused'):
             raise ValueError(f"split_fused must be 'none', 'qkv_only', or 'unfused', got {split_fused!r}")
         if qr_passes not in (2, 3):
             raise ValueError(f'qr_passes must be 2 or 3, got {qr_passes}')
+        if sketch_transport not in ('proj', 'nystrom'):
+            raise ValueError(f"sketch_transport must be 'proj' or 'nystrom', got {sketch_transport!r}")
         if state_dtype not in (BF16, FP32):
             raise ValueError(f'state_dtype must be bfloat16 or float32, got {state_dtype}')
 
@@ -448,10 +613,15 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
         self.oversample = int(oversample)
         self.eps_rel = float(eps_rel)
         self.rms_cap = None if (rms_cap is None or float(rms_cap) <= 0.0) else float(rms_cap)
-        self.adam_sandwich = bool(adam_sandwich)
+        self.sandwich_mode = resolved_sandwich
+        self.adam_sandwich = (resolved_sandwich == 'dense')
+        self.identity_whiteners = bool(identity_whiteners)
         self.split_fused = str(split_fused)
         self.qr_passes = int(qr_passes)
         self.orth_tol = float(orth_tol)
+        self.tf32_refresh = bool(tf32_refresh)
+        self.sketch_transport = str(sketch_transport)
+        self.use_ritz = bool(use_ritz)
         self.state_dtype = state_dtype
         self.compile_kernels = bool(compile_kernels)
 
@@ -472,17 +642,30 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
         cap_val = 0.0 if self.rms_cap is None else self.rms_cap
         st_dt = group['state_dtype']
         key = (
-            self.adam_sandwich, dev, r_l, r_r, group['betas'],
+            self.sandwich_mode, self.identity_whiteners, dev, r_l, r_r, group['betas'],
             group['shampoo_beta'], group['eps'], cap_val, group['weight_decay'], st_dt,
         )
         if key not in self._ord_fns:
-            base = _ord_spikeflat_kl_adam_sandwich if self.adam_sandwich else _ord_spikeflat_kl
+            if self.identity_whiteners:
+                base = _ord_spikeflat_kl_factored_identity
+            elif self.sandwich_mode == 'dense':
+                base = _ord_spikeflat_kl_adam_sandwich
+            elif self.sandwich_mode == 'factored':
+                base = _ord_spikeflat_kl_factored_sandwich
+            else:
+                base = _ord_spikeflat_kl
             fn = (
                 torch.compile(base, fullgraph=True, dynamic=False)
                 if (self.compile_kernels and dev == 'cuda')
                 else base
             )
-            if self.adam_sandwich:
+            if self.identity_whiteners:
+                self._ord_fns[key] = partial(
+                    fn, beta1=group['betas'][0], beta2=group['betas'][1],
+                    eps=group['eps'], rms_cap=cap_val,
+                    weight_decay=group['weight_decay'], state_dtype=st_dt,
+                )
+            elif self.sandwich_mode in ('dense', 'factored'):
                 self._ord_fns[key] = partial(
                     fn, r_l=r_l, r_r=r_r, beta1=group['betas'][0], beta2=group['betas'][1],
                     cov_beta=group['shampoo_beta'], eps=group['eps'], rms_cap=cap_val,
@@ -499,8 +682,11 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
     def _get_ref_fn(self, group: dict, m_d: int, n_d: int, r_l: int, ext_l: int, r_r: int, ext_r: int):
         dev = group['params'][0].device.type
         st_dt = group['state_dtype']
-        stack_lr = (m_d == n_d) and (ext_l == ext_r)
-        key = (dev, m_d, n_d, r_l, ext_l, r_r, ext_r, self.eps_rel, self.qr_passes, self.orth_tol, st_dt, stack_lr)
+        stack_lr = (m_d == n_d) and (ext_l == ext_r) and (ext_l >= 16)
+        key = (
+            dev, m_d, n_d, r_l, ext_l, r_r, ext_r, self.eps_rel, self.qr_passes, self.orth_tol,
+            st_dt, stack_lr, self.sketch_transport, self.use_ritz,
+        )
         if key not in self._ref_fns:
             fn = (
                 torch.compile(_refresh_spikeflat_pair, fullgraph=True, dynamic=False)
@@ -510,6 +696,7 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
             self._ref_fns[key] = partial(
                 fn, r_l=r_l, r_r=r_r, m_d=m_d, n_d=n_d, eps_rel=self.eps_rel,
                 qr_passes=self.qr_passes, orth_tol=self.orth_tol, state_dtype=st_dt, stack_lr=stack_lr,
+                sketch_transport=self.sketch_transport, use_ritz=self.use_ritz,
             )
         return self._ref_fns[key]
 
@@ -587,8 +774,16 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
         y_ord = y_i.gather(-1, idx)
         q_ord = q_i.gather(-1, idx)
         u_new = torch.linalg.qr(y_ord, mode='reduced').Q
-        t_ext = torch.bmm(q_ord.transpose(-1, -2), u_new)
-        y_new = torch.bmm(y_ord, t_ext)
+        if self.sketch_transport == 'proj' and not self.use_ritz:
+            t_ext = torch.bmm(q_ord.transpose(-1, -2), u_new)
+            y_new = torch.bmm(y_ord, t_ext)
+        else:
+            ok_one = torch.ones(1, device=y_i.device, dtype=torch.bool)
+            u_new, y_new, _ = _post_qr_transport_and_ritz(
+                y_ord, q_ord, u_new, ok_one, s[trk][i:i + 1],
+                dim=dim, eps_rel=self.eps_rel,
+                sketch_transport=self.sketch_transport, use_ritz=self.use_ritz,
+            )
         q_st = u_new.to(state_dtype).contiguous()
         y_fp32 = y_new.contiguous()
         d_new, tau_new = woodbury_params_from_sketch(
@@ -647,6 +842,26 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
             g = gv.unsqueeze(0)
             gf = g.float()
             mf = beta1 * s['m'][i:i + 1].float() + (1.0 - beta1) * gf
+            if self.identity_whiteners:
+                gf_sq = gf.square()
+                vrf = beta2 * s['vr'][i:i + 1] + (1.0 - beta2) * gf_sq.mean(dim=-1)
+                vcf = beta2 * s['vc'][i:i + 1] + (1.0 - beta2) * gf_sq.mean(dim=-2)
+                vr_hat = vrf / bc2_v
+                vc_hat = vcf / bc2_v
+                v_mean = vr_hat.mean(dim=-1, keepdim=True).clamp_min(1e-30)
+                sr = (vr_hat / v_mean).sqrt().unsqueeze(-1)
+                sc = vc_hat.sqrt().unsqueeze(-2)
+                v_inv = (sr * sc + eps).reciprocal()
+                u = (mf / bc1) * v_inv
+                if cap_val > 0.0:
+                    u_rms = u.square().mean(dim=(1, 2)).sqrt().clamp_min(1e-12)
+                    cap_scale = torch.minimum(torch.ones_like(u_rms), cap_val / u_rms)
+                    u = u * cap_scale.view(1, 1, 1)
+                pv.copy_((pv - lr * u[0]) * (1.0 - lr * wd))
+                s['m'][i].copy_(mf[0].to(st_dt))
+                s['vr'][i].copy_(vrf[0])
+                s['vc'][i].copy_(vcf[0])
+                continue
             ql_ext = s['ql_ext'][i:i + 1]
             qr_ext = s['qr_ext'][i:i + 1]
             ql = ql_ext[:, :, :r_l]
@@ -654,7 +869,7 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
             d_l, tau_l = s['d_l'][i:i + 1], s['tau_l'][i:i + 1]
             d_r, tau_r = s['d_r'][i:i + 1], s['tau_r'][i:i + 1]
 
-            if self.adam_sandwich:
+            if self.sandwich_mode == 'dense':
                 vf = beta2 * s['v'][i:i + 1].float() + (1.0 - beta2) * gf.square()
                 v_sqrt = (vf / bc2_v).sqrt() + eps
                 v_q = v_sqrt.sqrt()
@@ -662,6 +877,22 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
                 pm = _apply_woodbury_left(ms, ql, d_l, tau_l, st_dt)
                 u = _apply_woodbury_right(pm, qr, d_r, tau_r, st_dt).float() / v_q
                 s['v'][i].copy_(vf[0].to(st_dt))
+                g_sk = (gf / v_sqrt).to(st_dt)
+            elif self.sandwich_mode == 'factored':
+                gf_sq = gf.square()
+                vrf = beta2 * s['vr'][i:i + 1] + (1.0 - beta2) * gf_sq.mean(dim=-1)
+                vcf = beta2 * s['vc'][i:i + 1] + (1.0 - beta2) * gf_sq.mean(dim=-2)
+                vr_hat = vrf / bc2_v
+                vc_hat = vcf / bc2_v
+                v_mean = vr_hat.mean(dim=-1, keepdim=True).clamp_min(1e-30)
+                vf_hat = (vr_hat.unsqueeze(-1) * vc_hat.unsqueeze(-2)) / v_mean.unsqueeze(-1)
+                v_sqrt = vf_hat.sqrt() + eps
+                v_q = v_sqrt.sqrt()
+                ms = ((mf / bc1) / v_q).to(st_dt)
+                pm = _apply_woodbury_left(ms, ql, d_l, tau_l, st_dt)
+                u = _apply_woodbury_right(pm, qr, d_r, tau_r, st_dt).float() / v_q
+                s['vr'][i].copy_(vrf[0])
+                s['vc'][i].copy_(vcf[0])
                 g_sk = (gf / v_sqrt).to(st_dt)
             else:
                 pm = _apply_woodbury_left(mf.to(st_dt), ql, d_l, tau_l, st_dt)
@@ -711,7 +942,7 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
 
         self.call += 1
         age = self.call - 1
-        do_ref = (age > 0) and (
+        do_ref = (not self.identity_whiteners) and (age > 0) and (
             (age % self.refresh_freq == 0) or (age <= self.warmup_refresh_steps)
         )
         self.last_event = 'cold' if age == 0 else ('refresh' if do_ref else 'ordinary')
@@ -741,17 +972,45 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
                 s = self.state[params[0]]
 
                 if not s:
+                    if self.identity_whiteners:
+                        s['m'] = torch.zeros(b_eff, m_d, n_d, device=dev, dtype=st_dt)
+                        s['vr'] = torch.zeros(b_eff, m_d, device=dev, dtype=FP32)
+                        s['vc'] = torch.zeros(b_eff, n_d, device=dev, dtype=FP32)
+                        s['age'] = torch.zeros((), device=dev, dtype=FP32)
+                        s['lr'] = torch.tensor(group['lr'], device=dev, dtype=FP32)
+                        continue
                     g_views = self._unpack_grads(params, split_spec, fill_missing_zero=True)
                     gs = torch.stack(g_views).to(st_dt)
                     gf = gs.float()
                     s['m'] = torch.zeros(b_eff, m_d, n_d, device=dev, dtype=st_dt)
                     bc2_0 = 1.0 - cb
-                    if self.adam_sandwich:
-                        b2 = group['betas'][1]
+                    if self.sandwich_mode == 'dense':
                         v_hat0 = gf.square()
-                        s['v'] = ((1.0 - b2) * v_hat0).to(st_dt).contiguous()
+                        s['v'] = torch.zeros_like(s['m'])
                         gt = (gf / (v_hat0.sqrt().add_(group['eps']))).to(st_dt)
                         del v_hat0, gf, gs
+                        ql_ext, qr_ext = self._cold_init_thin_q_pair(gt, ext_l, ext_r, st_dt)
+                        yl = bc2_0 * (
+                            0.5 * ql_ext.float()
+                            + 0.5 * mm32(gt, torch.bmm(gt.transpose(-1, -2), ql_ext)) / float(n_d)
+                        )
+                        yr = bc2_0 * (
+                            0.5 * qr_ext.float()
+                            + 0.5 * mm32(gt.transpose(-1, -2), torch.bmm(gt, qr_ext)) / float(m_d)
+                        )
+                        gt_sq_sum = gt.float().square().sum(dim=(1, 2))
+                        tr_l = bc2_0 * (0.5 * float(m_d) + 0.5 * gt_sq_sum / float(n_d))
+                        tr_r = bc2_0 * (0.5 * float(n_d) + 0.5 * gt_sq_sum / float(m_d))
+                        del gt, gt_sq_sum
+                    elif self.sandwich_mode == 'factored':
+                        s['vr'] = torch.zeros(b_eff, m_d, device=dev, dtype=FP32)
+                        s['vc'] = torch.zeros(b_eff, n_d, device=dev, dtype=FP32)
+                        gf_sq = gf.square()
+                        vr0 = gf_sq.mean(dim=-1, keepdim=True)
+                        vc0 = gf_sq.mean(dim=-2, keepdim=True)
+                        v_hat0 = (vr0 * vc0) / vr0.mean(dim=-2, keepdim=True).clamp_min(1e-30)
+                        gt = (gf / (v_hat0.sqrt().add_(group['eps']))).to(st_dt)
+                        del gf_sq, vr0, vc0, v_hat0, gf, gs
                         ql_ext, qr_ext = self._cold_init_thin_q_pair(gt, ext_l, ext_r, st_dt)
                         yl = bc2_0 * (
                             0.5 * ql_ext.float()
@@ -814,9 +1073,21 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
                 s['age'].fill_(age)
                 s['lr'].fill_(group['lr'])
                 ord_fn = self._get_ord_fn(group, m_d, n_d)
-                if self.adam_sandwich:
+                if self.identity_whiteners:
+                    ord_fn(
+                        p_views, g_views, s['m'], s['vr'], s['vc'],
+                        s['age'], s['lr'],
+                    )
+                elif self.sandwich_mode == 'dense':
                     ord_fn(
                         p_views, g_views, s['m'], s['v'],
+                        s['yl'], s['ql_ext'], s['d_l'], s['tau_l'], s['tr_l'],
+                        s['yr'], s['qr_ext'], s['d_r'], s['tau_r'], s['tr_r'],
+                        s['age'], s['lr'],
+                    )
+                elif self.sandwich_mode == 'factored':
+                    ord_fn(
+                        p_views, g_views, s['m'], s['vr'], s['vc'],
                         s['yl'], s['ql_ext'], s['d_l'], s['tau_l'], s['tr_l'],
                         s['yr'], s['qr_ext'], s['d_r'], s['tau_r'], s['tr_r'],
                         s['age'], s['lr'],
@@ -833,7 +1104,7 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
 
             if ref_groups:
                 if torch.cuda.is_available():
-                    torch.backends.cuda.matmul.allow_tf32 = False
+                    torch.backends.cuda.matmul.allow_tf32 = self.tf32_refresh
                 pending_checks = []
                 for group, s, m_d, n_d, r_l, ext_l, r_r, ext_r in ref_groups:
                     cb = group['shampoo_beta']
@@ -892,9 +1163,14 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
             eps_rel=self.eps_rel,
             rms_cap=self.rms_cap,
             adam_sandwich=self.adam_sandwich,
+            sandwich_mode=self.sandwich_mode,
+            identity_whiteners=self.identity_whiteners,
             split_fused=self.split_fused,
             qr_passes=self.qr_passes,
             orth_tol=self.orth_tol,
+            tf32_refresh=self.tf32_refresh,
+            sketch_transport=self.sketch_transport,
+            use_ritz=self.use_ritz,
             state_dtype=str(self.state_dtype),
             refresh_fallbacks=self.refresh_fallbacks,
             group_modes=[g['precond_mode'] for g in self.param_groups],
@@ -919,6 +1195,23 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
         if meta.get('qr_passes', 3) != self.qr_passes:
             raise ValueError(
                 f'Checkpoint policy mismatch on qr_passes: {meta.get("qr_passes", 3)} vs {self.qr_passes}'
+            )
+        saved_sm = meta.get('sandwich_mode', 'dense' if meta.get('adam_sandwich') else 'none')
+        if saved_sm != self.sandwich_mode:
+            raise ValueError(
+                f'Checkpoint policy mismatch on sandwich_mode: {saved_sm} vs {self.sandwich_mode}'
+            )
+        if bool(meta.get('identity_whiteners', False)) != self.identity_whiteners:
+            raise ValueError(
+                f'Checkpoint policy mismatch on identity_whiteners: {meta.get("identity_whiteners", False)} vs {self.identity_whiteners}'
+            )
+        if meta.get('sketch_transport', 'proj') != self.sketch_transport:
+            raise ValueError(
+                f'Checkpoint policy mismatch on sketch_transport: {meta.get("sketch_transport", "proj")} vs {self.sketch_transport}'
+            )
+        if bool(meta.get('use_ritz', False)) != self.use_ritz:
+            raise ValueError(
+                f'Checkpoint policy mismatch on use_ritz: {meta.get("use_ritz", False)} vs {self.use_ritz}'
             )
         if meta.get('state_dtype') != str(self.state_dtype):
             raise ValueError(
@@ -974,9 +1267,18 @@ class SpikeFlatKLShampoo(torch.optim.Optimizer):
             else:
                 st_dt = group['state_dtype']
                 s['m'] = raw_s['m'].detach().clone().to(device=dev, dtype=st_dt).contiguous()
-                if self.adam_sandwich and 'v' in raw_s:
+                if self.sandwich_mode == 'dense' and 'v' in raw_s:
                     s['v'] = raw_s['v'].detach().clone().to(device=dev, dtype=st_dt).contiguous()
-                s['ql_ext'] = raw_s['ql_ext'].detach().clone().to(device=dev, dtype=st_dt).contiguous()
-                s['qr_ext'] = raw_s['qr_ext'].detach().clone().to(device=dev, dtype=st_dt).contiguous()
-                for fp32_key in ('yl', 'yr', 'tr_l', 'tr_r', 'd_l', 'tau_l', 'd_r', 'tau_r', 'age', 'lr', 'bc2'):
-                    s[fp32_key] = raw_s[fp32_key].detach().clone().to(device=dev, dtype=FP32).contiguous()
+                elif self.sandwich_mode == 'factored':
+                    if 'vr' in raw_s:
+                        s['vr'] = raw_s['vr'].detach().clone().to(device=dev, dtype=FP32).contiguous()
+                    if 'vc' in raw_s:
+                        s['vc'] = raw_s['vc'].detach().clone().to(device=dev, dtype=FP32).contiguous()
+                if self.identity_whiteners:
+                    for fp32_key in ('age', 'lr'):
+                        s[fp32_key] = raw_s[fp32_key].detach().clone().to(device=dev, dtype=FP32).contiguous()
+                else:
+                    s['ql_ext'] = raw_s['ql_ext'].detach().clone().to(device=dev, dtype=st_dt).contiguous()
+                    s['qr_ext'] = raw_s['qr_ext'].detach().clone().to(device=dev, dtype=st_dt).contiguous()
+                    for fp32_key in ('yl', 'yr', 'tr_l', 'tr_r', 'd_l', 'tau_l', 'd_r', 'tau_r', 'age', 'lr', 'bc2'):
+                        s[fp32_key] = raw_s[fp32_key].detach().clone().to(device=dev, dtype=FP32).contiguous()

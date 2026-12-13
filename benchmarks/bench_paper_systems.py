@@ -41,6 +41,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import train_fineweb as tfw
+from spikeflat_kl import _compute_rank
 
 
 def _sync(dev: torch.device):
@@ -50,7 +51,8 @@ def _sync(dev: torch.device):
 
 def _measure_full_model(dev: torch.device, preset: str, arm_name: str, extra_args: list[str],
                         *, grad_ckpt: bool = False, microbatch: int = 8, global_batch: int = 128,
-                        warmup_steps: int = 12, timed_steps: int = 20) -> dict:
+                        warmup_steps: int = 20, timed_steps: int = 20) -> dict:
+    torch._dynamo.reset()
     gc.collect()
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats(dev)
@@ -85,9 +87,12 @@ def _measure_full_model(dev: torch.device, preset: str, arm_name: str, extra_arg
         torch.nn.utils.clip_grad_norm_(raw.parameters(), 1.0, foreach=True)
 
     counters.clear()
-    # Warmup compile + cold init + first T=10 refresh before timing
-    for st in range(warmup_steps):
-        run_fb(1 if st < warmup_steps - 1 else 2)
+    # Warmup compile of fwd+bwd (2 calls), then warmup optimizer through cold + proc(10) + qr(50)
+    for st in range(2):
+        run_fb(1 if st == 0 else 2)
+        opt.step()
+    opt_warm = max(warmup_steps, 52 if 'proc' in arm_name else 20)
+    for _ in range(opt_warm - 2):
         opt.step()
     _sync(dev)
 
@@ -107,7 +112,7 @@ def _measure_full_model(dev: torch.device, preset: str, arm_name: str, extra_arg
     fb_ms = float(statistics.median(fb_samples))
 
     # Keep valid gradients frozen while timing exact steady optimizer steps across 20 calls (2x T=10, 10x T=2)
-    ord_times, ref_times, all_times = [], [], []
+    ord_times, ref_times, panel_times, reset_times, all_times = [], [], [], [], []
     # Align step counter cleanly if qr_freq=10 or sf_refresh=2
     for _ in range(timed_steps):
         _sync(dev)
@@ -121,6 +126,10 @@ def _measure_full_model(dev: torch.device, preset: str, arm_name: str, extra_arg
             ord_times.append(dt)
         else:
             ref_times.append(dt)
+            if ev in ('proc', 'proc+ns'):
+                panel_times.append(dt)
+            elif ev == 'qr':
+                reset_times.append(dt)
 
     opt_mean_ms = float(sum(all_times) / len(all_times))
     step_ms = fb_ms + opt_mean_ms
@@ -147,6 +156,8 @@ def _measure_full_model(dev: torch.device, preset: str, arm_name: str, extra_arg
         opt_mean_ms=round(opt_mean_ms, 2),
         opt_ord_med_ms=round(float(statistics.median(ord_times)), 2) if ord_times else None,
         opt_ref_med_ms=round(float(statistics.median(ref_times)), 2) if ref_times else None,
+        opt_panel_med_ms=round(float(statistics.median(panel_times)), 2) if panel_times else None,
+        opt_reset_med_ms=round(float(statistics.median(reset_times)), 2) if reset_times else None,
         step_ms_bs128=round(step_ms, 2),
         tok_per_s=round(tok_per_s, 0),
         graph_breaks=gb,
@@ -172,31 +183,59 @@ def _analytical_scale_state_gb(dim: int, depth: int, kv_dim: int, ff_dim: int) -
     def gib(b): return round(b / (1024 ** 3), 2)
 
     tot = {k: 0 for k in (
-        'adamw_fp32', 'muon_bf16', 'regular_soap_fp32', 'turbosoap_2side',
-        'turbosoap_1side', 'subspace_l_512', 'sf_r512_w256_sand', 'sf_r1024_w256_sand',
+        'adamw_fp32', 'adamw_bf16', 'muon_bf16', 'regular_soap_fp32', 'turbosoap_2side',
+        'turbosoap_1side', 'procrustes_1side_p10q50', 'shampoo_1side_kl', 'subspace_l_512', 'subspace_both_512',
+        'sf_r512_w256_sand', 'sf_r1024_w256_sand', 'sf_factored_r512', 'sf_factored_r384',
     )}
     for _, m, n, b in shapes:
         tot['adamw_fp32'] += b * 8 * m * n
+        tot['adamw_bf16'] += b * 4 * m * n
         tot['muon_bf16'] += b * 2 * m * n
-        tot['regular_soap_fp32'] += b * 4 * (2 * m * n + m * m + n * n)
+        tot['regular_soap_fp32'] += b * 4 * (2 * m * n + 2 * m * m + 2 * n * n)
         tot['turbosoap_2side'] += b * (4 * m * n + 6 * (m * m + n * n))
         if m <= dim and n <= dim:
             # two-sided on square/narrow dims
             tot['turbosoap_1side'] += b * (4 * m * n + 6 * (m * m + n * n))
+            tot['procrustes_1side_p10q50'] += b * (4 * m * n + 6 * (m * m + n * n))
+            tot['shampoo_1side_kl'] += b * (2 * m * n + 8 * (m * m + n * n))
             tot['subspace_l_512'] += b * (4 * m * n + 6 * (m * m + n * n))
         else:
             s_d, w_d = (n, m) if m > dim else (m, n)
             tot['turbosoap_1side'] += b * (4 * m * n + 6 * s_d * s_d)
+            tot['procrustes_1side_p10q50'] += b * (4 * m * n + 6 * s_d * s_d)
+            tot['shampoo_1side_kl'] += b * (2 * m * n + 8 * s_d * s_d)
             r_sub = 512
             ext_sub = r_sub + 32
             tot['subspace_l_512'] += b * (
                 4 * (r_sub * s_d + w_d * s_d) + 6 * s_d * s_d + 6 * w_d * ext_sub
             )
+        # Uniform CoreRes-SOAP (d > 2r = 1024 -> thin sketch)
+        r_sb = 512
+        sub_l = m > 2 * r_sb
+        sub_r = n > 2 * r_sb
+        if not sub_l and not sub_r:
+            tot['subspace_both_512'] += b * (4 * m * n + 6 * (m * m + n * n))
+        elif sub_l and sub_r:
+            rl_sb, el_sb = min(r_sb, max(8, m // 2)), min(m, min(r_sb, max(8, m // 2)) + 32)
+            rr_sb, er_sb = min(r_sb, max(8, n // 2)), min(n, min(r_sb, max(8, n // 2)) + 32)
+            tot['subspace_both_512'] += b * (4 * (m * n + rl_sb * rr_sb) + 6 * (m * el_sb + n * er_sb))
+        else:
+            s_d, w_d = (n, m) if sub_l else (m, n)
+            r_w = min(r_sb, max(8, w_d // 2))
+            e_w = min(w_d, r_w + 32)
+            tot['subspace_both_512'] += b * (4 * (r_w * s_d + w_d * s_d) + 6 * s_d * s_d + 6 * w_d * e_w)
+
         for key, rc in (('sf_r512_w256_sand', 512), ('sf_r1024_w256_sand', 1024)):
-            rl = min(m, (256 if m > dim else rc) + 32)
-            rr = min(n, (256 if n > dim else rc) + 32)
+            rf = max(0.25, rc / float(dim))
+            _, rl = _compute_rank(m, rf, 256 if m > dim else rc, 32)
+            _, rr = _compute_rank(n, rf, 256 if n > dim else rc, 32)
             # BF16 M, BF16 V + BF16 Q_l/Q_r (ext) + FP32 Y_l/Y_r (ext)
             tot[key] += b * (4 * m * n + 6 * (m * rl + n * rr))
+        for key, rc in (('sf_factored_r512', 512), ('sf_factored_r384', 384)):
+            _, rl = _compute_rank(m, 0.25, rc, 32)
+            _, rr = _compute_rank(n, 0.25, rc, 32)
+            # BF16 M + FP32 vr/vc (4*(m+n)) + BF16 Q + FP32 Y
+            tot[key] += b * (2 * m * n + 4 * (m + n) + 6 * (m * rl + n * rr))
 
     return {k: gib(v) for k, v in tot.items()}
 
@@ -209,6 +248,7 @@ def _bench_layer_scaled(dev: torch.device, scale_name: str, *, dim: int, depth: 
     scale_factor = float(depth) / float(n_layers_bench)
 
     for arm_name, extra_args in arms:
+        torch._dynamo.reset()
         gc.collect()
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats(dev)
@@ -239,12 +279,13 @@ def _bench_layer_scaled(dev: torch.device, scale_name: str, *, dim: int, depth: 
             split_opt = tfw.build_optimizer(mock, args)
             m_opt = split_opt.matrix
 
-            # Warmup through cold + refresh cycle
-            for _ in range(12):
+            # Warmup through cold + refresh cycle (including qr=50 when proc is enabled, and >15 warmup refreshes for Shampoo/SF)
+            n_warm = 52 if 'proc' in arm_name else 20
+            for _ in range(n_warm):
                 m_opt.step()
             _sync(dev)
 
-            all_t, ord_t, ref_t = [], [], []
+            all_t, ord_t, ref_t, panel_t, reset_t = [], [], [], [], []
             n_timed = 50 if 'proc' in arm_name else 20
             for _ in range(n_timed):
                 _sync(dev)
@@ -257,12 +298,17 @@ def _bench_layer_scaled(dev: torch.device, scale_name: str, *, dim: int, depth: 
                 if ev == 'ordinary':
                     ord_t.append(dt)
                 else:
-                    ref_times_item = dt
-                    ref_t.append(ref_times_item)
+                    ref_t.append(dt)
+                    if ev in ('proc', 'proc+ns'):
+                        panel_t.append(dt)
+                    elif ev == 'qr':
+                        reset_t.append(dt)
 
             mean_ms = float(sum(all_t) / len(all_t)) * scale_factor
             ord_ms = float(statistics.median(ord_t)) * scale_factor if ord_t else None
             ref_ms = float(statistics.median(ref_t)) * scale_factor if ref_t else None
+            panel_ms = float(statistics.median(panel_t)) * scale_factor if panel_t else None
+            reset_ms = float(statistics.median(reset_t)) * scale_factor if reset_t else None
             st_mb = float(tfw.state_bytes(m_opt) / (1024 ** 2)) * scale_factor
             results.append(dict(
                 scale=scale_name,
@@ -274,6 +320,8 @@ def _bench_layer_scaled(dev: torch.device, scale_name: str, *, dim: int, depth: 
                 opt_mean_scaled_ms=round(mean_ms, 1),
                 opt_ord_scaled_ms=round(ord_ms, 1) if ord_ms is not None else None,
                 opt_ref_scaled_ms=round(ref_ms, 1) if ref_ms is not None else None,
+                opt_panel_scaled_ms=round(panel_ms, 1) if panel_ms is not None else None,
+                opt_reset_scaled_ms=round(reset_ms, 1) if reset_ms is not None else None,
                 status='ok',
             ))
             del blocks, mock, split_opt, m_opt
@@ -285,7 +333,7 @@ def _bench_layer_scaled(dev: torch.device, scale_name: str, *, dim: int, depth: 
 
 
 def _bench_factor_refresh(dev: torch.device) -> list[dict]:
-    """Isolated unloaded single-matrix refresh latency across d = 768..8192 for Paper 1."""
+    """Isolated unloaded single-matrix refresh latency across d = 768..8192 at production precision."""
     from procrustes_soap import (
         BF16,
         _panel_stage1_z1,
@@ -300,7 +348,8 @@ def _bench_factor_refresh(dev: torch.device) -> list[dict]:
     c_s2 = torch.compile(_panel_stage2_ieee, fullgraph=True, dynamic=False)
     c_s3 = torch.compile(_panel_stage3_update, fullgraph=True, dynamic=False)
     c_bcgs = torch.compile(lambda c, q: qr_basis_bcgs2_cholqr(c, q, BF16, num_panels=8, orth_tol=1e-2)[0], fullgraph=True, dynamic=False)
-    c_chol = torch.compile(lambda y: cholqr_shifted_guarded(y, passes=3, orth_tol=1e-2)[0], fullgraph=True, dynamic=False)
+    c_chol2 = torch.compile(lambda y: cholqr_shifted_guarded(y, passes=2, orth_tol=1e-2)[0], fullgraph=True, dynamic=False)
+    c_chol3 = torch.compile(lambda y: cholqr_shifted_guarded(y, passes=3, orth_tol=1e-2)[0], fullgraph=True, dynamic=False)
 
     for d in (768, 1536, 2048, 4096, 8192):
         gc.collect()
@@ -310,35 +359,70 @@ def _bench_factor_refresh(dev: torch.device) -> list[dict]:
         q0 = torch.linalg.eigh(cov)[1].flip(-1).to(BF16).contiguous()
         sc = torch.ones(1, d, device=dev, dtype=torch.float32)
         k = max(8, d // 8)
-        r_sf = min(1024, d // 2) + 32
+        r_sf = min(512, d // 4) + 32
         y_sf = cov[:, :, :r_sf].contiguous()
 
-        def time_fn(fn, n_warm=2, n_rep=5):
+        def time_fn(fn, n_warm=3, n_rep=7):
+            for _ in range(n_warm):
+                fn()
+            _sync(dev)
+            vals = []
+            for _ in range(n_rep):
+                _sync(dev)
+                t0 = time.monotonic()
+                fn()
+                _sync(dev)
+                vals.append((time.monotonic() - t0) * 1000.0)
+            return round(float(statistics.median(vals)), 3)
+
+        def run_hh():
             torch.backends.cuda.matmul.allow_tf32 = False
             try:
-                for _ in range(n_warm):
-                    fn()
-                _sync(dev)
-                vals = []
-                for _ in range(n_rep):
-                    _sync(dev)
-                    t0 = time.monotonic()
-                    fn()
-                    _sync(dev)
-                    vals.append((time.monotonic() - t0) * 1000.0)
-                return round(float(statistics.median(vals)), 3)
+                return qr_basis_householder(cov, q0, BF16)
             finally:
                 torch.backends.cuda.matmul.allow_tf32 = True
 
-        t_hh = time_fn(lambda: qr_basis_householder(cov, q0, BF16))
-        t_bcgs = time_fn(lambda: c_bcgs(cov, q0))
+        def run_bcgs():
+            torch.backends.cuda.matmul.allow_tf32 = False
+            try:
+                return c_bcgs(cov, q0)
+            finally:
+                torch.backends.cuda.matmul.allow_tf32 = True
+
         def run_proc():
+            torch.backends.cuda.matmul.allow_tf32 = True
             ord_i, q1f, q2, z1 = c_s1(cov, q0, sc, k, BF16)
-            u1, mov, rp, lb, pc, ok = c_s2(q1f, z1, 3, 'pe10', BF16, 1e-2)
+            torch.backends.cuda.matmul.allow_tf32 = False
+            try:
+                u1, mov, rp, lb, pc, ok = c_s2(q1f, z1, 3, 'pe8', BF16, 1e-2)
+            finally:
+                torch.backends.cuda.matmul.allow_tf32 = True
             return c_s3(q0, ord_i, q2, u1, mov, rp, lb, pc, ok, BF16, BF16)
+
+        def run_sf_fp32_p2():
+            torch.backends.cuda.matmul.allow_tf32 = False
+            try:
+                return c_chol2(y_sf)
+            finally:
+                torch.backends.cuda.matmul.allow_tf32 = True
+
+        def run_sf_fp32_p3():
+            torch.backends.cuda.matmul.allow_tf32 = False
+            try:
+                return c_chol3(y_sf)
+            finally:
+                torch.backends.cuda.matmul.allow_tf32 = True
+
+        t_hh = time_fn(run_hh)
+        t_bcgs = time_fn(run_bcgs)
         t_proc = time_fn(run_proc)
-        t_sf = time_fn(lambda: c_chol(y_sf))
-        row = dict(dim=d, panel_k=k, sf_ext=r_sf, householder_ms=t_hh, bcgs2_ms=t_bcgs, procrustes_ms=t_proc, sf_scholqr3_ms=t_sf)
+        t_sf2 = time_fn(run_sf_fp32_p2)
+        t_sf3 = time_fn(run_sf_fp32_p3)
+        row = dict(
+            dim=d, panel_k=k, sf_ext=r_sf,
+            householder_ms=t_hh, bcgs2_ms=t_bcgs, procrustes_ms=t_proc,
+            sf_scholqr2_fp32_ms=t_sf2, sf_scholqr3_fp32_ms=t_sf3,
+        )
         print(f'[factor_d={d}] {row}', flush=True)
         out.append(row)
         del g, cov, q0, sc, y_sf
@@ -350,6 +434,7 @@ def main():
     ap.add_argument('--out-json', type=Path, required=True)
     args = ap.parse_args()
 
+    torch._dynamo.config.recompile_limit = 64
     torch.use_deterministic_algorithms(True)
     torch.set_float32_matmul_precision('high')
     torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = False
@@ -365,7 +450,14 @@ def main():
         ('regular_soap', ['--optimizer', 'regular_soap', '--matrix-lr', '2.0e-3', '--soap-max-precond-dim', '10000', '--soap-qr-freq', '10']),
         ('turbosoap_2side', ['--optimizer', 'turbosoap', '--soap-mode', 'one_sided', '--soap-max-precond-dim', '10000', '--soap-qr-freq', '10', '--matrix-lr', '2.0e-3']),
         ('turbosoap_1side', ['--optimizer', 'turbosoap', '--soap-mode', 'one_sided', '--soap-max-precond-dim', '768', '--soap-qr-freq', '10', '--matrix-lr', '2.5e-3']),
-        ('subspace_l_r192', ['--optimizer', 'turbosoap', '--soap-mode', 'subspace_l', '--soap-max-precond-dim', '768', '--soap-subspace-rank', '192', '--soap-qr-freq', '10', '--matrix-lr', '2.0e-3']),
+        ('subspace_both_r192', ['--optimizer', 'turbosoap', '--soap-mode', 'subspace_l', '--soap-coreres-small-dim', '0', '--soap-subspace-rank', '192', '--soap-qr-freq', '10', '--matrix-lr', '2.0e-3']),
+        ('shampoo_1side_graft', ['--optimizer', 'shampoo', '--shampoo-variant', 'graft', '--shampoo-refresh-freq', '5', '--soap-max-precond-dim', '1536', '--matrix-lr', '2.0e-3']),
+        ('shampoo_2side_kl', ['--optimizer', 'shampoo', '--shampoo-variant', 'kl', '--shampoo-refresh-freq', '5', '--soap-max-precond-dim', '10000', '--matrix-lr', '2.0e-3']),
+        ('shampoo_1side_kl', ['--optimizer', 'shampoo', '--shampoo-variant', 'kl', '--shampoo-refresh-freq', '5', '--soap-max-precond-dim', '768', '--matrix-lr', '2.0e-3']),
+        ('sf_factored_r192', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '2.0e-3', '--sf-sandwich-mode', 'factored', '--sf-rank-frac', '0.25', '--sf-rank-cap', '192', '--sf-wide-rank-cap', '0']),
+        ('sf_factored_r192_nystrom_ritz', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '2.0e-3', '--sf-sandwich-mode', 'factored', '--sf-rank-frac', '0.25', '--sf-rank-cap', '192', '--sf-wide-rank-cap', '0', '--sf-sketch-transport', 'nystrom', '--sf-use-ritz']),
+        ('sf_factored_r384', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '2.4e-3', '--sf-sandwich-mode', 'factored', '--sf-rank-frac', '0.5', '--sf-rank-cap', '384', '--sf-wide-rank-cap', '0']),
+        ('sf_r192_sand', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '2.4e-3', '--sf-sandwich-mode', 'dense', '--sf-rank-frac', '0.25', '--sf-rank-cap', '192', '--sf-wide-rank-cap', '256']),
         ('sf_r384_zeroV', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '1.6e-3', '--sf-rank-frac', '0.5', '--sf-rank-cap', '384', '--sf-wide-rank-cap', '384', '--no-sf-adam-sandwich']),
     ]
     for nm, ex in arms_124:
@@ -380,13 +472,21 @@ def main():
         ('regular_soap', ['--optimizer', 'regular_soap', '--matrix-lr', '1.8e-3', '--soap-max-precond-dim', '10000', '--soap-qr-freq', '10']),
         ('turbosoap_2side', ['--optimizer', 'turbosoap', '--soap-mode', 'one_sided', '--soap-max-precond-dim', '10000', '--soap-qr-freq', '10', '--matrix-lr', '1.6e-3']),
         ('turbosoap_1side', ['--optimizer', 'turbosoap', '--soap-mode', 'one_sided', '--soap-max-precond-dim', '1536', '--soap-qr-freq', '10', '--matrix-lr', '1.6e-3']),
-        ('subspace_l_r384', ['--optimizer', 'turbosoap', '--soap-mode', 'subspace_l', '--soap-max-precond-dim', '1536', '--soap-subspace-rank', '384', '--soap-qr-freq', '10', '--matrix-lr', '2.0e-3']),
+        ('procrustes_1side_p10q50', ['--optimizer', 'turbosoap', '--soap-mode', 'one_sided', '--soap-max-precond-dim', '1536', '--soap-proc-freq', '10', '--soap-qr-freq', '50', '--matrix-lr', '1.6e-3']),
+        ('procrustes_1side_p10q50_pe5_fp32z1', ['--optimizer', 'turbosoap', '--soap-mode', 'one_sided', '--soap-max-precond-dim', '1536', '--soap-proc-freq', '10', '--soap-qr-freq', '50', '--soap-polar-mode', 'pe5', '--no-soap-tf32-z1', '--matrix-lr', '1.6e-3']),
+        ('subspace_l_r384', ['--optimizer', 'turbosoap', '--soap-mode', 'subspace_l', '--soap-coreres-small-dim', '1536', '--soap-subspace-rank', '384', '--soap-qr-freq', '10', '--matrix-lr', '1.8e-3']),
+        ('subspace_both_r384', ['--optimizer', 'turbosoap', '--soap-mode', 'subspace_l', '--soap-coreres-small-dim', '0', '--soap-subspace-rank', '384', '--soap-qr-freq', '10', '--matrix-lr', '2.0e-3']),
         ('procrustes_2side_p10q50', ['--optimizer', 'turbosoap', '--soap-mode', 'two_sided', '--soap-max-precond-dim', '10000', '--soap-proc-freq', '10', '--soap-qr-freq', '50', '--matrix-lr', '2.0e-3']),
+        ('shampoo_2side_kl', ['--optimizer', 'shampoo', '--shampoo-variant', 'kl', '--shampoo-refresh-freq', '5', '--soap-max-precond-dim', '10000', '--matrix-lr', '2.0e-3']),
+        ('shampoo_1side_kl', ['--optimizer', 'shampoo', '--shampoo-variant', 'kl', '--shampoo-refresh-freq', '5', '--soap-max-precond-dim', '1536', '--matrix-lr', '1.8e-3']),
+        ('sf_factored_r256', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '2.0e-3', '--sf-sandwich-mode', 'factored', '--sf-rank-frac', '0.25', '--sf-rank-cap', '256', '--sf-wide-rank-cap', '0']),
+        ('sf_factored_r256_nystrom_ritz', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '2.0e-3', '--sf-sandwich-mode', 'factored', '--sf-rank-frac', '0.25', '--sf-rank-cap', '256', '--sf-wide-rank-cap', '0', '--sf-sketch-transport', 'nystrom', '--sf-use-ritz']),
+        ('sf_factored_r384', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '2.0e-3', '--sf-sandwich-mode', 'factored', '--sf-rank-frac', '0.25', '--sf-rank-cap', '384', '--sf-wide-rank-cap', '0']),
+        ('sf_factored_r384_nystrom_ritz', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '2.0e-3', '--sf-sandwich-mode', 'factored', '--sf-rank-frac', '0.25', '--sf-rank-cap', '384', '--sf-wide-rank-cap', '0', '--sf-sketch-transport', 'nystrom', '--sf-use-ritz']),
         ('sf_r384_w256_sand', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '1.6e-3', '--sf-rank-frac', '0.25', '--sf-rank-cap', '384', '--sf-wide-rank-cap', '256', '--sf-adam-sandwich']),
-        ('sf_r768_w256_sand', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '1.6e-3', '--sf-rank-frac', '0.50', '--sf-rank-cap', '768', '--sf-wide-rank-cap', '256', '--sf-adam-sandwich']),
     ]
     for nm, ex in arms_417:
-        r = _measure_full_model(dev, '417m', nm, ex)
+        r = _measure_full_model(dev, '417m', nm, ex, timed_steps=(50 if 'proc' in nm else 20))
         print(f'[417m] {r}', flush=True)
         full_runs.append(r)
 
@@ -395,17 +495,23 @@ def main():
         ('adamw', ['--optimizer', 'adamw', '--matrix-lr', '5.0e-4', '--beta1', '0.9']),
         ('muon', ['--optimizer', 'muon', '--matrix-lr', '1.2e-3']),
         ('turbosoap_1side', ['--optimizer', 'turbosoap', '--soap-mode', 'one_sided', '--soap-max-precond-dim', '2048', '--soap-qr-freq', '10', '--matrix-lr', '1.2e-3']),
+        ('procrustes_1side_p10q50', ['--optimizer', 'turbosoap', '--soap-mode', 'one_sided', '--soap-max-precond-dim', '2048', '--soap-proc-freq', '10', '--soap-qr-freq', '50', '--matrix-lr', '1.2e-3']),
+        ('procrustes_1side_p10q50_pe5_fp32z1', ['--optimizer', 'turbosoap', '--soap-mode', 'one_sided', '--soap-max-precond-dim', '2048', '--soap-proc-freq', '10', '--soap-qr-freq', '50', '--soap-polar-mode', 'pe5', '--no-soap-tf32-z1', '--matrix-lr', '1.2e-3']),
+        ('shampoo_1side_kl', ['--optimizer', 'shampoo', '--shampoo-variant', 'kl', '--shampoo-refresh-freq', '5', '--soap-max-precond-dim', '2048', '--matrix-lr', '1.2e-3']),
+        ('subspace_both_r512', ['--optimizer', 'turbosoap', '--soap-mode', 'subspace_l', '--soap-coreres-small-dim', '0', '--soap-subspace-rank', '512', '--soap-qr-freq', '10', '--matrix-lr', '1.2e-3']),
+        ('sf_factored_r512', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '1.2e-3', '--sf-sandwich-mode', 'factored', '--sf-rank-frac', '0.25', '--sf-rank-cap', '512', '--sf-wide-rank-cap', '0']),
+        ('sf_factored_r512_nystrom_ritz', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '1.2e-3', '--sf-sandwich-mode', 'factored', '--sf-rank-frac', '0.25', '--sf-rank-cap', '512', '--sf-wide-rank-cap', '0', '--sf-sketch-transport', 'nystrom', '--sf-use-ritz']),
         ('sf_r512_w256_sand', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '1.2e-3', '--sf-rank-frac', '0.25', '--sf-rank-cap', '512', '--sf-wide-rank-cap', '256', '--sf-adam-sandwich']),
-        ('sf_r1024_w256_sand', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '1.2e-3', '--sf-rank-frac', '0.50', '--sf-rank-cap', '1024', '--sf-wide-rank-cap', '256', '--sf-adam-sandwich']),
     ]
     for nm, ex in arms_1p2b:
+        ts = 50 if 'proc' in nm else 20
         try:
-            r = _measure_full_model(dev, '1.2b_gqa', nm, ex, microbatch=4, global_batch=128, warmup_steps=11, timed_steps=20)
+            r = _measure_full_model(dev, '1.2b_gqa', nm, ex, microbatch=4, global_batch=128, warmup_steps=20, timed_steps=ts)
         except torch.OutOfMemoryError:
             gc.collect()
             torch.cuda.empty_cache()
             try:
-                r = _measure_full_model(dev, '1.2b_gqa', nm, ex, microbatch=2, global_batch=128, warmup_steps=11, timed_steps=20)
+                r = _measure_full_model(dev, '1.2b_gqa', nm, ex, microbatch=2, global_batch=128, warmup_steps=20, timed_steps=ts)
             except torch.OutOfMemoryError:
                 gc.collect()
                 torch.cuda.empty_cache()
@@ -418,9 +524,13 @@ def main():
         ('adamw', ['--optimizer', 'adamw', '--matrix-lr', '3e-4', '--beta1', '0.9']),
         ('muon', ['--optimizer', 'muon', '--matrix-lr', '1e-3']),
         ('turbosoap_1side', ['--optimizer', 'turbosoap', '--soap-mode', 'one_sided', '--soap-max-precond-dim', '4096', '--soap-qr-freq', '10', '--matrix-lr', '1e-3']),
-        ('procrustes_2side_p10q50', ['--optimizer', 'turbosoap', '--soap-mode', 'two_sided', '--soap-max-precond-dim', '4096', '--soap-proc-freq', '10', '--soap-qr-freq', '50', '--matrix-lr', '1e-3']),
+        ('procrustes_1side_p10q50', ['--optimizer', 'turbosoap', '--soap-mode', 'one_sided', '--soap-max-precond-dim', '4096', '--soap-proc-freq', '10', '--soap-qr-freq', '50', '--matrix-lr', '1e-3']),
+        ('procrustes_1side_p10q50_pe5_fp32z1', ['--optimizer', 'turbosoap', '--soap-mode', 'one_sided', '--soap-max-precond-dim', '4096', '--soap-proc-freq', '10', '--soap-qr-freq', '50', '--soap-polar-mode', 'pe5', '--no-soap-tf32-z1', '--matrix-lr', '1e-3']),
+        ('shampoo_1side_kl', ['--optimizer', 'shampoo', '--shampoo-variant', 'kl', '--shampoo-refresh-freq', '5', '--soap-max-precond-dim', '4096', '--matrix-lr', '1e-3']),
+        ('subspace_both_r512', ['--optimizer', 'turbosoap', '--soap-mode', 'subspace_l', '--soap-coreres-small-dim', '0', '--soap-subspace-rank', '512', '--soap-qr-freq', '10', '--matrix-lr', '1e-3']),
+        ('sf_factored_r512', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '1e-3', '--sf-sandwich-mode', 'factored', '--sf-rank-frac', '0.25', '--sf-rank-cap', '512', '--sf-wide-rank-cap', '0']),
+        ('sf_factored_r512_nystrom_ritz', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '1e-3', '--sf-sandwich-mode', 'factored', '--sf-rank-frac', '0.25', '--sf-rank-cap', '512', '--sf-wide-rank-cap', '0', '--sf-sketch-transport', 'nystrom', '--sf-use-ritz']),
         ('sf_r512_w256_sand', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '1e-3', '--sf-rank-frac', '0.25', '--sf-rank-cap', '512', '--sf-wide-rank-cap', '256', '--sf-adam-sandwich']),
-        ('sf_r1024_w256_sand', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '1e-3', '--sf-rank-frac', '0.25', '--sf-rank-cap', '1024', '--sf-wide-rank-cap', '256', '--sf-adam-sandwich']),
     ]
     scaled_7b = _bench_layer_scaled(
         dev, '7B_GQA', dim=4096, depth=32, heads=32, kv_heads=8, ff_dim=11008, n_layers_bench=2, arms=arms_7b,
@@ -431,9 +541,13 @@ def main():
         ('adamw', ['--optimizer', 'adamw', '--matrix-lr', '3e-4', '--beta1', '0.9']),
         ('muon', ['--optimizer', 'muon', '--matrix-lr', '1e-3']),
         ('turbosoap_1side', ['--optimizer', 'turbosoap', '--soap-mode', 'one_sided', '--soap-max-precond-dim', '8192', '--soap-qr-freq', '10', '--matrix-lr', '1e-3']),
-        ('procrustes_p10q50', ['--optimizer', 'turbosoap', '--soap-mode', 'two_sided', '--soap-max-precond-dim', '8192', '--soap-proc-freq', '10', '--soap-qr-freq', '50', '--matrix-lr', '1e-3']),
+        ('procrustes_1side_p10q50', ['--optimizer', 'turbosoap', '--soap-mode', 'one_sided', '--soap-max-precond-dim', '8192', '--soap-proc-freq', '10', '--soap-qr-freq', '50', '--matrix-lr', '1e-3']),
+        ('procrustes_1side_p10q50_pe5_fp32z1', ['--optimizer', 'turbosoap', '--soap-mode', 'one_sided', '--soap-max-precond-dim', '8192', '--soap-proc-freq', '10', '--soap-qr-freq', '50', '--soap-polar-mode', 'pe5', '--no-soap-tf32-z1', '--matrix-lr', '1e-3']),
+        ('shampoo_1side_kl', ['--optimizer', 'shampoo', '--shampoo-variant', 'kl', '--shampoo-refresh-freq', '5', '--soap-max-precond-dim', '8192', '--matrix-lr', '1e-3']),
+        ('subspace_both_r512', ['--optimizer', 'turbosoap', '--soap-mode', 'subspace_l', '--soap-coreres-small-dim', '0', '--soap-subspace-rank', '512', '--soap-qr-freq', '10', '--matrix-lr', '1e-3']),
+        ('sf_factored_r512', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '1e-3', '--sf-sandwich-mode', 'factored', '--sf-rank-frac', '0.25', '--sf-rank-cap', '512', '--sf-wide-rank-cap', '0']),
+        ('sf_factored_r512_nystrom_ritz', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '1e-3', '--sf-sandwich-mode', 'factored', '--sf-rank-frac', '0.25', '--sf-rank-cap', '512', '--sf-wide-rank-cap', '0', '--sf-sketch-transport', 'nystrom', '--sf-use-ritz']),
         ('sf_r512_w256_sand', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '1e-3', '--sf-rank-frac', '0.25', '--sf-rank-cap', '512', '--sf-wide-rank-cap', '256', '--sf-adam-sandwich']),
-        ('sf_r1024_w256_sand', ['--optimizer', 'spikeflat_kl', '--matrix-lr', '1e-3', '--sf-rank-frac', '0.25', '--sf-rank-cap', '1024', '--sf-wide-rank-cap', '256', '--sf-adam-sandwich']),
     ]
     scaled_70b = _bench_layer_scaled(
         dev, '70B_GQA', dim=8192, depth=80, heads=64, kv_heads=8, ff_dim=28672, n_layers_bench=1, arms=arms_70b,

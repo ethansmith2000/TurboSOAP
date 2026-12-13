@@ -32,6 +32,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import subprocess
 import sys
 import time
 from typing import Optional
@@ -49,6 +50,7 @@ from procrustes_soap import (
     BF16,
     FP32,
     ProcrustesSOAP,
+    _apply_param_update,
     cholqr_shifted_guarded,
     covariance_ema,
     mm32,
@@ -57,7 +59,7 @@ from procrustes_soap import (
     transport_moment_dense,
     transport_variance_dense,
 )
-from spikeflat_kl import SpikeFlatKLShampoo, _compute_rank
+from spikeflat_kl import SpikeFlatKLShampoo, _compute_rank, _refresh_factor_graphable
 
 DEFAULT_DATA_DIR = Path('/workspace/data/tokenized/fineweb_edu_10bt_gpt2_u16_v1')
 
@@ -67,6 +69,7 @@ MODEL_PRESETS = {
     '417m': dict(dim=1536, depth=12, heads=16, kv_heads=16, ff_dim=4096),
     '381m_gqa': dict(dim=1536, depth=12, heads=16, kv_heads=4, ff_dim=4096),
     '1.2b_gqa': dict(dim=2048, depth=24, heads=16, kv_heads=4, ff_dim=5504),
+    '915m_wide4k': dict(dim=4096, depth=4, heads=32, kv_heads=8, ff_dim=11008),
 }
 
 
@@ -226,16 +229,12 @@ def _newton_schulz5_batched(g: torch.Tensor, steps: int = 5, eps: float = 1e-7) 
 
 def _muon_step_batched(params, grads, buf, lr, *, mu: float, nesterov: bool,
                        ns_steps: int, wd: float, scale: float):
-    p = torch.stack(params)
-    g = torch.stack(grads)
-    gf = g.float()
+    gf = torch.stack(grads).float()
     bf = mu * buf.float() + gf
     buf.copy_(bf.to(BF16))
     m_eff = (gf + mu * bf) if nesterov else bf
     u = scale * _newton_schulz5_batched(m_eff, steps=ns_steps).float()
-    p_new = (p - lr * u) * (1.0 - lr * wd)
-    for param, val in zip(params, p_new.unbind(0)):
-        param.copy_(val)
+    _apply_param_update(params, u, lr, 1.0 - lr * wd)
 
 
 class BatchedMoonlightMuon(torch.optim.Optimizer):
@@ -309,36 +308,102 @@ class WideCapSpikeFlatKL(SpikeFlatKLShampoo):
         cap = self.wide_rank_cap if (self.wide_rank_cap > 0 and dim > self.d_model) else self.rank_cap
         return _compute_rank(dim, self.rank_frac, cap, self.oversample)
 
+    def state_dict(self):
+        res = super().state_dict()
+        res['spikeflat_kl_meta']['d_model'] = self.d_model
+        res['spikeflat_kl_meta']['wide_rank_cap'] = self.wide_rank_cap
+        return res
+
+    def load_state_dict(self, saved):
+        meta = saved.get('spikeflat_kl_meta') or {}
+        if 'd_model' in meta and int(meta['d_model']) != self.d_model:
+            raise ValueError(f'Checkpoint d_model mismatch: {meta["d_model"]} vs {self.d_model}')
+        if 'wide_rank_cap' in meta and int(meta['wide_rank_cap']) != self.wide_rank_cap:
+            raise ValueError(f'Checkpoint wide_rank_cap mismatch: {meta["wide_rank_cap"]} vs {self.wide_rank_cap}')
+        super().load_state_dict(saved)
+
 
 # Clean self-contained FastOneSidedSOAP (avoids importing scratch modules in production trainer)
 def _ord_1side_l(params, grads, m, v, c_s, q_s, age, lr, *, b1, b2, cb, eps, wd):
-    p, g = torch.stack(params), torch.stack(grads)
-    gb = g.to(BF16)
+    gb = torch.stack(grads).to(BF16)
     proj = torch.bmm(q_s.transpose(-1, -2), gb)
     mf = b1 * m.float() + (1.0 - b1) * proj.float()
     vf = b2 * v.float() + (1.0 - b2) * proj.float().square()
     u = mm32(q_s, (mf / (vf.sqrt() + eps)).to(BF16))
     corr = torch.sqrt(1.0 - b2 ** age) / (1.0 - b1 ** age)
-    p.copy_((p - lr * corr * u) * (1.0 - lr * wd))
+    _apply_param_update(params, u, lr * corr, 1.0 - lr * wd)
     m.copy_(mf.to(BF16)); v.copy_(vf.to(BF16))
     c_s.mul_(cb).add_(mm32(gb, gb.transpose(-1, -2)), alpha=1.0 - cb)
-    for param, val in zip(params, p.unbind(0)):
-        param.copy_(val)
 
 
 def _ord_1side_r(params, grads, m, v, c_s, q_s, age, lr, *, b1, b2, cb, eps, wd):
-    p, g = torch.stack(params), torch.stack(grads)
-    gb = g.to(BF16)
+    gb = torch.stack(grads).to(BF16)
     proj = torch.bmm(gb, q_s)
     mf = b1 * m.float() + (1.0 - b1) * proj.float()
     vf = b2 * v.float() + (1.0 - b2) * proj.float().square()
     u = mm32((mf / (vf.sqrt() + eps)).to(BF16), q_s.transpose(-1, -2))
     corr = torch.sqrt(1.0 - b2 ** age) / (1.0 - b1 ** age)
-    p.copy_((p - lr * corr * u) * (1.0 - lr * wd))
+    _apply_param_update(params, u, lr * corr, 1.0 - lr * wd)
     m.copy_(mf.to(BF16)); v.copy_(vf.to(BF16))
     c_s.mul_(cb).add_(mm32(gb.transpose(-1, -2), gb), alpha=1.0 - cb)
-    for param, val in zip(params, p.unbind(0)):
-        param.copy_(val)
+
+
+def tangent_ns1_basis(cov: torch.Tensor, q: torch.Tensor, basis_dtype, *, step_cap: float = 0.30) -> torch.Tensor:
+    """Damped Jacobi tangent step + 1-step cubic Newton-Schulz retraction (NS1)."""
+    qf = q.float()
+    cf = cov.float()
+    b_mat = torch.bmm(torch.bmm(qf.transpose(-1, -2), cf), qf)
+    b_mat = 0.5 * (b_mat + b_mat.transpose(-1, -2))
+    diag = b_mat.diagonal(dim1=-2, dim2=-1)
+    scale = diag.abs().amax(dim=-1, keepdim=True).clamp_min(1e-30)
+    gap = (diag.unsqueeze(-1) - diag.unsqueeze(-2)) / scale.unsqueeze(-1)
+    a = -0.5 * (b_mat / scale.unsqueeze(-1)) * gap / (gap.square() + 1e-4)
+    bound = torch.linalg.vector_norm(a, dim=(-2, -1), keepdim=True) / math.sqrt(2.0)
+    a = a * (step_cap / bound.clamp_min(1e-12)).clamp(max=1.0)
+    y = qf + torch.bmm(qf, a)
+    gram = torch.bmm(y.transpose(-1, -2), y)
+    eye = torch.eye(y.shape[-1], device=y.device, dtype=FP32)
+    y = y - 0.5 * torch.bmm(y, gram - eye)
+    return y.to(basis_dtype).contiguous()
+
+
+def _turbo_transport_2side_perm(m, v, ql, qr, qln, qrn, ol, or_):
+    tl = mm32(qln.transpose(-1, -2), ql).to(BF16)
+    tr = mm32(qrn.transpose(-1, -2), qr).to(BF16)
+    m.copy_(mm32(torch.bmm(tl, m), tr.transpose(-1, -2)).to(BF16))
+    v_p = v.gather(-2, ol.unsqueeze(-1).expand_as(v)).gather(-1, or_.unsqueeze(-2).expand_as(v))
+    v.copy_(v_p)
+    ql.copy_(qln); qr.copy_(qrn)
+
+
+def _turbo_transport_2side_overlap(m, v, ql, qr, qln, qrn):
+    tl = mm32(qln.transpose(-1, -2), ql)
+    tr = mm32(qrn.transpose(-1, -2), qr)
+    m.copy_(mm32(torch.bmm(tl.to(BF16), m), tr.to(BF16).transpose(-1, -2)).to(BF16))
+    v.copy_(mm32(torch.bmm(tl.square().to(BF16), v), tr.square().to(BF16).transpose(-1, -2)).clamp_min(0.0).to(BF16))
+    ql.copy_(qln); qr.copy_(qrn)
+
+
+def _turbo_transport_1side_perm(m, v, qs, qn, order, *, side: str):
+    t_mat = mm32(qn.transpose(-1, -2), qs).to(BF16)
+    if side == 'left':
+        m.copy_(mm32(t_mat, m).to(BF16))
+        v.copy_(v.gather(-2, order.unsqueeze(-1).expand_as(v)))
+    else:
+        m.copy_(mm32(m, t_mat.transpose(-1, -2)).to(BF16))
+        v.copy_(v.gather(-1, order.unsqueeze(-2).expand_as(v)))
+    qs.copy_(qn)
+
+
+def _turbo_transport_1side_overlap(m, v, qs, qn, *, side: str):
+    t_mat = mm32(qn.transpose(-1, -2), qs)
+    if side == 'left':
+        m.copy_(mm32(t_mat.to(BF16), m).to(BF16))
+        v.copy_(mm32(t_mat.square().to(BF16), v).clamp_min(0.0).to(BF16))
+    else:
+        m.copy_(mm32(m, t_mat.to(BF16).transpose(-1, -2)).to(BF16))
+        v.copy_(mm32(v, t_mat.square().to(BF16).transpose(-1, -2)).clamp_min(0.0).to(BF16))
+    qs.copy_(qn)
 
 
 class TurboOneSidedSOAP(torch.optim.Optimizer):
@@ -346,9 +411,11 @@ class TurboOneSidedSOAP(torch.optim.Optimizer):
 
     def __init__(self, params, *, lr=1.5e-3, betas=(0.95, 0.95), shampoo_beta=0.95, eps=1e-8,
                  weight_decay=0.05, qr_freq=10, max_precond_dim=1536, bcgs2_panels=8,
-                 qr_backend: str = 'bcgs2', compile_kernels=True):
-        if qr_backend not in ('bcgs2', 'householder'):
+                 qr_backend: str = 'bcgs2', v_policy: str = 'overlap', compile_kernels=True):
+        if qr_backend not in ('bcgs2', 'householder', 'tangent_ns1'):
             raise ValueError(f'Invalid qr_backend: {qr_backend}')
+        if v_policy not in ('perm', 'overlap'):
+            raise ValueError(f'Invalid v_policy: {v_policy}')
         from procrustes_soap import _ordinary_group_inplace
         self._ord_two_sided = _ordinary_group_inplace
         raw = list(params)
@@ -364,7 +431,7 @@ class TurboOneSidedSOAP(torch.optim.Optimizer):
                 pk = float(g.get('peak_lr', rate))
                 pl = p.shape[0] <= max_precond_dim
                 pr = p.shape[1] <= max_precond_dim
-                mode = 'two_sided' if (pl and pr) else ('left' if pl else 'right')
+                mode = 'two_sided' if (pl and pr) else ('left' if pl else ('right' if pr else 'adamw'))
                 key = (mode, tuple(p.shape), p.device, rate, wd, pk)
                 tgt = grouped.setdefault(key, dict(params=[], param_names=[], lr=rate, peak_lr=pk, weight_decay=wd, mode=mode))
                 tgt['params'].append(p); tgt['param_names'].append(nm)
@@ -374,12 +441,16 @@ class TurboOneSidedSOAP(torch.optim.Optimizer):
         self.qr_freq = int(qr_freq)
         self.bcgs2_panels = int(bcgs2_panels)
         self.qr_backend = str(qr_backend)
+        self.v_policy = str(v_policy)
         self.compile_kernels = bool(compile_kernels)
         self.call = 0
         self.last_event = None
         self.qr_fallbacks = 0
         self._ord_fns: dict = {}
-        self._bcgs_fn = None
+        self._bcgs_pow_fn = None
+        self._bcgs_orth_fn = None
+        self._tangent_fn = None
+        self._trans_fns: dict = {}
 
     def _compile(self, fn, dev_type):
         return torch.compile(fn, fullgraph=True, dynamic=False) if (self.compile_kernels and dev_type == 'cuda') else fn
@@ -406,26 +477,57 @@ class TurboOneSidedSOAP(torch.optim.Optimizer):
         return self._ord_fns[key]
 
     def _get_bcgs(self, dev_type):
-        if self._bcgs_fn is None:
+        if self._bcgs_orth_fn is None:
             p = self.bcgs2_panels
-            def _bcgs(c_i, q_i):
-                qn, _, ok, _ = qr_basis_bcgs2_cholqr(c_i, q_i, BF16, num_panels=p, orth_tol=1e-2)
-                return qn, ok
-            self._bcgs_fn = self._compile(_bcgs, dev_type)
-        return self._bcgs_fn
+            def _bcgs_all(c_i, q_i):
+                qn, order_out, ok, _ = qr_basis_bcgs2_cholqr(c_i, q_i, BF16, num_panels=p, orth_tol=1e-2)
+                return qn, order_out, ok
+            self._bcgs_orth_fn = self._compile(_bcgs_all, dev_type)
+        return self._bcgs_orth_fn
 
-    def _refresh_factor(self, c_i, q_i, dev_type):
-        if self.qr_backend == 'householder':
-            return qr_basis_householder(c_i, q_i, BF16)[0]
-        if c_i.shape[-1] % self.bcgs2_panels == 0 and c_i.shape[-1] >= 64:
-            qn, ok = self._get_bcgs(dev_type)(c_i, q_i)
-            if bool((~ok).any()):
-                qn = qn.clone()
-                for idx in (~ok).nonzero(as_tuple=False).flatten().tolist():
-                    self.qr_fallbacks += 1
-                    qn[idx] = qr_basis_householder(c_i[idx:idx + 1], q_i[idx:idx + 1], BF16)[0][0]
-            return qn
-        return qr_basis_householder(c_i, q_i, BF16)[0]
+    def _get_tangent(self, dev_type):
+        if self._tangent_fn is None:
+            def _tang(c_i, q_i):
+                return tangent_ns1_basis(c_i, q_i, BF16, step_cap=0.30)
+            self._tangent_fn = self._compile(_tang, dev_type)
+        return self._tangent_fn
+
+    def _get_trans(self, mode: str, use_perm: bool, dev_type: str):
+        from functools import partial
+        key = (mode, use_perm, dev_type)
+        if key not in self._trans_fns:
+            if mode == 'two_sided':
+                base = _turbo_transport_2side_perm if use_perm else _turbo_transport_2side_overlap
+                self._trans_fns[key] = self._compile(base, dev_type)
+            else:
+                base = _turbo_transport_1side_perm if use_perm else _turbo_transport_1side_overlap
+                self._trans_fns[key] = partial(self._compile(base, dev_type), side=mode)
+        return self._trans_fns[key]
+
+    def _refresh_factor_nosync(self, c_i, q_i, dev_type):
+        """Launch factor refresh without CPU sync; returns (qn, order, ok_or_None)."""
+        if self.qr_backend == 'tangent_ns1':
+            if dev_type == 'cuda':
+                torch.backends.cuda.matmul.allow_tf32 = True
+            return self._get_tangent(dev_type)(c_i, q_i), None, None
+        if dev_type == 'cuda':
+            torch.backends.cuda.matmul.allow_tf32 = False
+        if self.qr_backend == 'householder' or not (c_i.shape[-1] % self.bcgs2_panels == 0 and c_i.shape[-1] >= 64):
+            qn, order = qr_basis_householder(c_i, q_i, BF16)
+            return qn, order, None
+        return self._get_bcgs(dev_type)(c_i, q_i)
+
+    def _repair_factor(self, c_i, q_i, qn, order, ok):
+        if ok is None or not bool((~ok).any()):
+            return qn, order
+        qn = qn.clone()
+        order = order.clone()
+        for idx in (~ok).nonzero(as_tuple=False).flatten().tolist():
+            self.qr_fallbacks += 1
+            q_fix, o_fix = qr_basis_householder(c_i[idx:idx + 1], q_i[idx:idx + 1], BF16)
+            qn[idx] = q_fix[0]
+            order[idx] = o_fix[0]
+        return qn, order
 
     @torch.no_grad()
     def step(self):
@@ -434,6 +536,7 @@ class TurboOneSidedSOAP(torch.optim.Optimizer):
         do_qr = (age > 0) and (age % self.qr_freq == 0)
         self.last_event = 'cold' if age == 0 else ('qr' if do_qr else 'ordinary')
         prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if torch.cuda.is_available() else False
+        qr_groups = []
         try:
             for g in self.param_groups:
                 params = tuple(g['params'])
@@ -442,6 +545,26 @@ class TurboOneSidedSOAP(torch.optim.Optimizer):
                 mode = g['mode']
                 b, m_d, n_d = len(params), params[0].shape[0], params[0].shape[1]
                 dev = params[0].device
+                if mode == 'adamw':
+                    if not s:
+                        s['m'] = torch.zeros(b, m_d, n_d, device=dev, dtype=BF16)
+                        s['v'] = torch.zeros_like(s['m'])
+                        s['step'] = torch.zeros((), device=dev, dtype=torch.int64)
+                    s['step'].add_(1)
+                    step_t = int(s['step'].item())
+                    b1, b2 = g['betas']
+                    eps, rate, wd = g['eps'], g['lr'], g['weight_decay']
+                    corr = math.sqrt(1.0 - b2 ** step_t) / (1.0 - b1 ** step_t)
+                    for i, p in enumerate(params):
+                        if p.grad is None:
+                            continue
+                        gf = p.grad.float()
+                        mf = b1 * s['m'][i].float() + (1.0 - b1) * gf
+                        vf = b2 * s['v'][i].float() + (1.0 - b2) * gf.square()
+                        p.copy_((p - rate * corr * (mf / (vf.sqrt() + eps))) * (1.0 - rate * wd))
+                        s['m'][i].copy_(mf.to(BF16))
+                        s['v'][i].copy_(vf.to(BF16))
+                    continue
                 if not s:
                     s['m'] = torch.zeros(b, m_d, n_d, device=dev, dtype=BF16)
                     s['v'] = torch.zeros_like(s['m'])
@@ -466,37 +589,104 @@ class TurboOneSidedSOAP(torch.optim.Optimizer):
                 ord_fn = self._get_ord(g)
                 if mode == 'two_sided':
                     ord_fn(params, grads, s['m'], s['v'], s['cl'], s['cr'], s['ql'], s['qr'], s['age'], s['lr'])
-                    if do_qr:
-                        if dev.type == 'cuda':
-                            torch.backends.cuda.matmul.allow_tf32 = False
-                        qln = self._refresh_factor(s['cl'], s['ql'], dev.type)
-                        qrn = self._refresh_factor(s['cr'], s['qr'], dev.type)
-                        if dev.type == 'cuda':
-                            torch.backends.cuda.matmul.allow_tf32 = True
-                        tl = mm32(qln.transpose(-1, -2), s['ql'])
-                        tr = mm32(qrn.transpose(-1, -2), s['qr'])
-                        s['m'].copy_(mm32(torch.bmm(tl.to(BF16), s['m']), tr.to(BF16).transpose(-1, -2)).to(BF16))
-                        s['v'].copy_(mm32(torch.bmm(tl.square().to(BF16), s['v']), tr.square().to(BF16).transpose(-1, -2)).clamp_min(0.0).to(BF16))
-                        s['ql'].copy_(qln); s['qr'].copy_(qrn)
                 else:
                     ord_fn(params, grads, s['m'], s['v'], s['cs'], s['qs'], s['age'], s['lr'])
-                    if do_qr:
-                        if dev.type == 'cuda':
-                            torch.backends.cuda.matmul.allow_tf32 = False
-                        qn = self._refresh_factor(s['cs'], s['qs'], dev.type)
-                        if dev.type == 'cuda':
-                            torch.backends.cuda.matmul.allow_tf32 = True
-                        t_mat = mm32(qn.transpose(-1, -2), s['qs'])
-                        if mode == 'left':
-                            s['m'].copy_(mm32(t_mat.to(BF16), s['m']).to(BF16))
-                            s['v'].copy_(mm32(t_mat.square().to(BF16), s['v']).clamp_min(0.0).to(BF16))
+                if do_qr:
+                    qr_groups.append((mode, dev, s))
+
+            if qr_groups:
+                pending = []
+                ok_tensors = []
+                for mode, dev, s in qr_groups:
+                    if mode == 'two_sided':
+                        qln, ol, okl = self._refresh_factor_nosync(s['cl'], s['ql'], dev.type)
+                        qrn, or_, okr = self._refresh_factor_nosync(s['cr'], s['qr'], dev.type)
+                        if okl is not None:
+                            ok_tensors.append(okl)
+                        if okr is not None:
+                            ok_tensors.append(okr)
+                        pending.append((mode, dev, s, (qln, ol, okl, qrn, or_, okr)))
+                    else:
+                        qn, order, ok = self._refresh_factor_nosync(s['cs'], s['qs'], dev.type)
+                        if ok is not None:
+                            ok_tensors.append(ok)
+                        pending.append((mode, dev, s, (qn, order, ok)))
+
+                # Single CPU-GPU sync across all refreshed groups per step.
+                any_bad = bool(ok_tensors) and (not bool(torch.cat(ok_tensors).all()))
+                repaired = []
+                for mode, dev, s, pack in pending:
+                    if mode == 'two_sided':
+                        qln, ol, okl, qrn, or_, okr = pack
+                        if any_bad:
+                            qln, ol = self._repair_factor(s['cl'], s['ql'], qln, ol, okl)
+                            qrn, or_ = self._repair_factor(s['cr'], s['qr'], qrn, or_, okr)
+                        repaired.append((mode, dev, s, (qln, ol, qrn, or_)))
+                    else:
+                        qn, order, ok = pack
+                        if any_bad:
+                            qn, order = self._repair_factor(s['cs'], s['qs'], qn, order, ok)
+                        repaired.append((mode, dev, s, (qn, order)))
+
+                if torch.cuda.is_available():
+                    torch.backends.cuda.matmul.allow_tf32 = True
+                for mode, dev, s, pack in repaired:
+                    if mode == 'two_sided':
+                        qln, ol, qrn, or_ = pack
+                        use_perm = (self.v_policy == 'perm') and (ol is not None) and (or_ is not None)
+                        tr_fn = self._get_trans('two_sided', use_perm, dev.type)
+                        if use_perm:
+                            tr_fn(s['m'], s['v'], s['ql'], s['qr'], qln, qrn, ol, or_)
                         else:
-                            s['m'].copy_(mm32(s['m'], t_mat.to(BF16).transpose(-1, -2)).to(BF16))
-                            s['v'].copy_(mm32(s['v'], t_mat.square().to(BF16).transpose(-1, -2)).clamp_min(0.0).to(BF16))
-                        s['qs'].copy_(qn)
+                            tr_fn(s['m'], s['v'], s['ql'], s['qr'], qln, qrn)
+                    else:
+                        qn, order = pack
+                        use_perm = (self.v_policy == 'perm') and (order is not None)
+                        tr_fn = self._get_trans(mode, use_perm, dev.type)
+                        if use_perm:
+                            tr_fn(s['m'], s['v'], s['qs'], qn, order)
+                        else:
+                            tr_fn(s['m'], s['v'], s['qs'], qn)
         finally:
             if torch.cuda.is_available():
                 torch.backends.cuda.matmul.allow_tf32 = prev_tf32
+
+    def state_dict(self):
+        result = super().state_dict()
+        result['turbo_one_sided_meta'] = dict(
+            version=1,
+            call=self.call,
+            qr_fallbacks=self.qr_fallbacks,
+        )
+        return result
+
+    def load_state_dict(self, saved):
+        super().load_state_dict(saved)
+        meta = saved.get('turbo_one_sided_meta')
+        if meta:
+            self.call = int(meta.get('call', 0))
+            self.qr_fallbacks = int(meta.get('qr_fallbacks', 0))
+        for g in self.param_groups:
+            p0 = g['params'][0]
+            s = self.state.get(p0)
+            if not s:
+                continue
+            mode = g['mode']
+            dev = p0.device
+            s['m'] = s['m'].to(device=dev, dtype=BF16).contiguous()
+            s['v'] = s['v'].to(device=dev, dtype=BF16).contiguous()
+            if mode == 'adamw':
+                s['step'] = s['step'].to(device=dev, dtype=torch.int64).contiguous()
+            else:
+                s['age'] = s['age'].to(device=dev, dtype=FP32).contiguous()
+                s['lr'] = s['lr'].to(device=dev, dtype=FP32).contiguous()
+                if mode == 'two_sided':
+                    for ck, qk in (('cl', 'ql'), ('cr', 'qr')):
+                        s[ck] = s[ck].to(device=dev, dtype=FP32).contiguous()
+                        s[qk] = s[qk].to(device=dev, dtype=BF16).contiguous()
+                else:
+                    s['cs'] = s['cs'].to(device=dev, dtype=FP32).contiguous()
+                    s['qs'] = s['qs'].to(device=dev, dtype=BF16).contiguous()
 
 
 class RegularFP32SOAP(torch.optim.Optimizer):
@@ -638,12 +828,122 @@ class RegularFP32SOAP(torch.optim.Optimizer):
                 torch.backends.cuda.matmul.allow_tf32 = prev_tf32
 
 
+def _ws_build_inv_root(c_mat: torch.Tensor, qn: torch.Tensor, bc2: torch.Tensor, *, power: float, eps_rel: float) -> torch.Tensor:
+    qf = qn.float()
+    lam = (qf * torch.bmm(c_mat, qf)).sum(dim=-2).clamp_min(0.0) / bc2
+    mu = lam.mean(dim=-1, keepdim=True).clamp_min(1e-24)
+    inv_l = (lam + eps_rel * mu + 1e-12).pow(power)
+    return torch.bmm(qf * inv_l.unsqueeze(-2), qf.transpose(-1, -2)).to(BF16).contiguous()
+
+
+def _ws_ord_kl_2s(params, grads, m, cl, cr, pl, pr, age, lr, *, b1: float, cb: float, wd: float, rms_cap: float):
+    g = torch.stack(grads)
+    b, m_d, n_d = g.shape
+    gb = g.to(BF16)
+    gf = gb.float()
+    mf = b1 * m.float() + (1.0 - b1) * gf
+    bc1 = 1.0 - b1 ** age
+    mb = (mf / bc1).to(BF16)
+    u = mm32(torch.bmm(pl, mb), pr)
+    if rms_cap > 0.0:
+        u_rms = u.square().mean(dim=(1, 2)).sqrt().clamp_min(1e-12)
+        u = u * torch.minimum(torch.ones_like(u_rms), rms_cap / u_rms).view(b, 1, 1)
+    _apply_param_update(params, u, lr, 1.0 - lr * wd)
+    m.copy_(mf.to(BF16))
+    gpr = torch.bmm(gb, pr)
+    plg = torch.bmm(pl, gb)
+    cl.mul_(cb).add_(mm32(gpr, gpr.transpose(-1, -2)), alpha=(1.0 - cb) / float(n_d))
+    cr.mul_(cb).add_(mm32(plg.transpose(-1, -2), plg), alpha=(1.0 - cb) / float(m_d))
+
+
+def _ws_ord_kl_1s(params, grads, m, c_side, p_side, age, lr, *, side: str, b1: float, cb: float, wd: float, rms_cap: float):
+    g = torch.stack(grads)
+    b, m_d, n_d = g.shape
+    gb = g.to(BF16)
+    gf = gb.float()
+    mf = b1 * m.float() + (1.0 - b1) * gf
+    bc1 = 1.0 - b1 ** age
+    mb = (mf / bc1).to(BF16)
+    u = mm32(p_side, mb) if side == 'left' else mm32(mb, p_side)
+    if rms_cap > 0.0:
+        u_rms = u.square().mean(dim=(1, 2)).sqrt().clamp_min(1e-12)
+        u = u * torch.minimum(torch.ones_like(u_rms), rms_cap / u_rms).view(b, 1, 1)
+    _apply_param_update(params, u, lr, 1.0 - lr * wd)
+    m.copy_(mf.to(BF16))
+    if side == 'left':
+        c_side.mul_(cb).add_(mm32(gb, gb.transpose(-1, -2)), alpha=(1.0 - cb) / float(n_d))
+    else:
+        c_side.mul_(cb).add_(mm32(gb.transpose(-1, -2), gb), alpha=(1.0 - cb) / float(m_d))
+
+
+def _ws_ord_kl_2s_factored(
+    params, grads, m, vr, vc, cl, cr, pl, pr, age, lr, *,
+    b1: float, b2: float, cb: float, eps: float, wd: float, rms_cap: float,
+):
+    g = torch.stack(grads)
+    b, m_d, n_d = g.shape
+    gf = g.float()
+    mf = b1 * m.float() + (1.0 - b1) * gf
+    gf_sq = gf.square()
+    vrf = b2 * vr + (1.0 - b2) * gf_sq.mean(dim=-1)
+    vcf = b2 * vc + (1.0 - b2) * gf_sq.mean(dim=-2)
+    bc1_inv = 1.0 / (1.0 - b1 ** age)
+    bc2_inv = 1.0 / (1.0 - b2 ** age)
+    vr_hat = vrf * bc2_inv
+    vc_hat = vcf * bc2_inv
+    v_mean = vr_hat.mean(dim=-1, keepdim=True).clamp_min(1e-30)
+    sr = (vr_hat / v_mean).sqrt().unsqueeze(-1)
+    sc = vc_hat.sqrt().unsqueeze(-2)
+    v_inv = (sr * sc + eps).reciprocal()
+    v_q_inv = v_inv.sqrt()
+    mb = ((mf * bc1_inv) * v_q_inv).to(BF16)
+    u = mm32(torch.bmm(pl, mb), pr) * v_q_inv
+    if rms_cap > 0.0:
+        u_rms = u.square().mean(dim=(1, 2)).sqrt().clamp_min(1e-12)
+        u = u * torch.minimum(torch.ones_like(u_rms), rms_cap / u_rms).view(b, 1, 1)
+    _apply_param_update(params, u, lr, 1.0 - lr * wd)
+    m.copy_(mf.to(BF16))
+    vr.copy_(vrf)
+    vc.copy_(vcf)
+    gt = (gf * v_inv).to(BF16)
+    gpr = torch.bmm(gt, pr)
+    plg = torch.bmm(pl, gt)
+    cl.mul_(cb).add_(mm32(gpr, gpr.transpose(-1, -2)), alpha=(1.0 - cb) / float(n_d))
+    cr.mul_(cb).add_(mm32(plg.transpose(-1, -2), plg), alpha=(1.0 - cb) / float(m_d))
+
+
+def _ws_ord_graft_2s(params, grads, m, v, cl, cr, pl, pr, age, lr, *, b1: float, b2: float, cb: float, eps: float, wd: float):
+    g = torch.stack(grads)
+    _, m_d, n_d = g.shape
+    gb = g.to(BF16)
+    gf = gb.float()
+    mf = b1 * m.float() + (1.0 - b1) * gf
+    vf = b2 * v.float() + (1.0 - b2) * gf.square()
+    bc1 = 1.0 - b1 ** age
+    bc2_v = 1.0 - b2 ** age
+    mb = (mf / bc1).to(BF16)
+    u = mm32(torch.bmm(pl, mb), pr)
+    u_adam = (mf / bc1) / ((vf / bc2_v).sqrt() + eps)
+    g_scale = u_adam.norm(dim=(1, 2), keepdim=True) / u.norm(dim=(1, 2), keepdim=True).clamp_min(1e-12)
+    u = u * g_scale
+    _apply_param_update(params, u, lr, 1.0 - lr * wd)
+    m.copy_(mf.to(BF16))
+    v.copy_(vf.to(BF16))
+    cl.mul_(cb).add_(mm32(gb, gb.transpose(-1, -2)), alpha=(1.0 - cb) / float(n_d))
+    cr.mul_(cb).add_(mm32(gb.transpose(-1, -2), gb), alpha=(1.0 - cb) / float(m_d))
+
+
 class WarmShampoo(torch.optim.Optimizer):
     """Self-contained Warm-Refresh BCGS2 Shampoo baseline (coupled KL or Adam-grafted)."""
 
     def __init__(self, params, *, lr=1.5e-3, betas=(0.95, 0.95), shampoo_beta=0.95, eps=1e-8,
-                 weight_decay=0.05, variant='graft', refresh_freq=5, max_precond_dim=1536,
-                 bcgs2_panels=8, eps_rel=1e-3, rms_cap=1.0):
+                 weight_decay=0.05, variant='graft', sandwich_mode='none', refresh_freq=5,
+                 max_precond_dim=1536, bcgs2_panels=8, eps_rel=1e-3, rms_cap=1.0,
+                 compile_kernels: bool = True):
+        if sandwich_mode not in ('none', 'factored'):
+            raise ValueError(f"WarmShampoo sandwich_mode must be 'none' or 'factored', got {sandwich_mode!r}")
+        if sandwich_mode == 'factored' and variant != 'kl':
+            raise ValueError("WarmShampoo sandwich_mode='factored' requires variant='kl'")
         raw = list(params)
         if raw and isinstance(raw[0], torch.Tensor):
             raw = [dict(params=raw)]
@@ -657,7 +957,7 @@ class WarmShampoo(torch.optim.Optimizer):
                 pk = float(g.get('peak_lr', rate))
                 pl = p.shape[0] <= max_precond_dim
                 pr = p.shape[1] <= max_precond_dim
-                mode = 'two_sided' if (pl and pr) else ('left' if pl else 'right')
+                mode = 'two_sided' if (pl and pr) else ('left' if pl else ('right' if pr else 'adamw'))
                 key = (mode, tuple(p.shape), p.device, rate, wd, pk)
                 tgt = grouped.setdefault(key, dict(params=[], param_names=[], lr=rate, peak_lr=pk, weight_decay=wd, mode=mode))
                 tgt['params'].append(p); tgt['param_names'].append(nm)
@@ -665,30 +965,97 @@ class WarmShampoo(torch.optim.Optimizer):
             lr=lr, betas=tuple(betas), shampoo_beta=shampoo_beta, eps=eps, weight_decay=weight_decay,
         ))
         self.variant = str(variant)
+        self.sandwich_mode = str(sandwich_mode)
         self.refresh_freq = int(refresh_freq)
         self.bcgs2_panels = int(bcgs2_panels)
         self.eps_rel = float(eps_rel)
         self.rms_cap = float(rms_cap)
+        self.compile_kernels = bool(compile_kernels)
         self.call = 0
         self.last_event = None
         self.qr_fallbacks = 0
+        self._bcgs_pow_fn = None
+        self._bcgs_orth_fn = None
+        self._inv_fns: dict = {}
+        self._ord_fns: dict = {}
 
-    def _inv_root(self, c_mat: torch.Tensor, q_mat: torch.Tensor, power: float, bc2: float) -> tuple[torch.Tensor, torch.Tensor]:
-        if c_mat.shape[-1] % self.bcgs2_panels == 0 and c_mat.shape[-1] >= 64:
-            qn, _, ok, _ = qr_basis_bcgs2_cholqr(c_mat, q_mat, BF16, num_panels=self.bcgs2_panels, orth_tol=1e-2)
-            if bool((~ok).any()):
-                qn = qn.clone()
-                for i in (~ok).nonzero(as_tuple=False).flatten().tolist():
-                    self.qr_fallbacks += 1
-                    qn[i] = qr_basis_householder(c_mat[i:i + 1], q_mat[i:i + 1], BF16)[0][0]
-        else:
-            qn = qr_basis_householder(c_mat, q_mat, BF16)[0]
-        qf = qn.float()
-        lam = (qf * torch.bmm(c_mat, qf)).sum(dim=-2).clamp_min(0.0) / bc2
+    def _compile(self, fn, dev_type: str):
+        return torch.compile(fn, fullgraph=True, dynamic=False) if (self.compile_kernels and dev_type == 'cuda') else fn
+
+    def _get_bcgs(self, dev_type: str):
+        if self._bcgs_orth_fn is None:
+            p = self.bcgs2_panels
+            def _bcgs_all(c_i, q_i):
+                qn, _, ok, _ = qr_basis_bcgs2_cholqr(c_i, q_i, BF16, num_panels=p, orth_tol=1e-2)
+                return qn, ok
+            self._bcgs_orth_fn = self._compile(_bcgs_all, dev_type)
+        return self._bcgs_orth_fn
+
+    def _get_build_inv(self, power: float, dev_type: str):
+        from functools import partial
+        key = (power, dev_type)
+        if key not in self._inv_fns:
+            self._inv_fns[key] = partial(self._compile(_ws_build_inv_root, dev_type), power=power, eps_rel=self.eps_rel)
+        return self._inv_fns[key]
+
+    def _get_ord_2s(self, g: dict, dev_type: str):
+        from functools import partial
+        key = ('2s', self.variant, self.sandwich_mode, dev_type, g['betas'], g['shampoo_beta'], g['eps'], g['weight_decay'], self.rms_cap)
+        if key not in self._ord_fns:
+            if self.variant == 'kl' and self.sandwich_mode == 'factored':
+                self._ord_fns[key] = partial(
+                    self._compile(_ws_ord_kl_2s_factored, dev_type),
+                    b1=g['betas'][0], b2=g['betas'][1], cb=g['shampoo_beta'], eps=g['eps'],
+                    wd=g['weight_decay'], rms_cap=self.rms_cap,
+                )
+            elif self.variant == 'kl':
+                self._ord_fns[key] = partial(
+                    self._compile(_ws_ord_kl_2s, dev_type),
+                    b1=g['betas'][0], cb=g['shampoo_beta'], wd=g['weight_decay'], rms_cap=self.rms_cap,
+                )
+            else:
+                self._ord_fns[key] = partial(
+                    self._compile(_ws_ord_graft_2s, dev_type),
+                    b1=g['betas'][0], b2=g['betas'][1], cb=g['shampoo_beta'], eps=g['eps'], wd=g['weight_decay'],
+                )
+        return self._ord_fns[key]
+
+    def _get_ord_1s_kl(self, g: dict, side: str, dev_type: str):
+        from functools import partial
+        key = ('1s', side, dev_type, g['betas'], g['shampoo_beta'], g['weight_decay'], self.rms_cap)
+        if key not in self._ord_fns:
+            self._ord_fns[key] = partial(
+                self._compile(_ws_ord_kl_1s, dev_type),
+                side=side, b1=g['betas'][0], cb=g['shampoo_beta'], wd=g['weight_decay'], rms_cap=self.rms_cap,
+            )
+        return self._ord_fns[key]
+
+    def _eigh_inv_root(self, c_mat: torch.Tensor, power: float, bc2: float) -> tuple[torch.Tensor, torch.Tensor]:
+        sym_c = 0.5 * (c_mat + c_mat.transpose(-1, -2))
+        eigvals, eigvecs = torch.linalg.eigh(sym_c)
+        qf = eigvecs.flip(-1)
+        lam = eigvals.flip(-1).clamp_min(0.0) / bc2
         mu = lam.mean(dim=-1, keepdim=True).clamp_min(1e-24)
         inv_l = (lam + self.eps_rel * mu + 1e-12).pow(power)
         p_mat = torch.bmm(qf * inv_l.unsqueeze(-2), qf.transpose(-1, -2)).to(BF16).contiguous()
-        return qn, p_mat
+        return qf.to(BF16).contiguous(), p_mat
+
+    def _refresh_basis_nosync(self, c_mat: torch.Tensor, q_mat: torch.Tensor):
+        dev_type = c_mat.device.type
+        if dev_type == 'cuda':
+            torch.backends.cuda.matmul.allow_tf32 = False
+        if c_mat.shape[-1] % self.bcgs2_panels == 0 and c_mat.shape[-1] >= 64:
+            return self._get_bcgs(dev_type)(c_mat, q_mat)
+        return qr_basis_householder(c_mat, q_mat, BF16)[0], None
+
+    def _repair_basis(self, c_mat: torch.Tensor, q_mat: torch.Tensor, qn: torch.Tensor, ok):
+        if ok is None or not bool((~ok).any()):
+            return qn
+        qn = qn.clone()
+        for i in (~ok).nonzero(as_tuple=False).flatten().tolist():
+            self.qr_fallbacks += 1
+            qn[i] = qr_basis_householder(c_mat[i:i + 1], q_mat[i:i + 1], BF16)[0][0]
+        return qn
 
     @torch.no_grad()
     def step(self):
@@ -697,6 +1064,7 @@ class WarmShampoo(torch.optim.Optimizer):
         do_ref = (age > 0) and (age <= 15 or age % self.refresh_freq == 0)
         self.last_event = 'cold' if age == 0 else ('refresh' if do_ref else 'ordinary')
         prev_tf32 = torch.backends.cuda.matmul.allow_tf32 if torch.cuda.is_available() else False
+        ref_groups = []
         try:
             for g in self.param_groups:
                 params = tuple(g['params'])
@@ -716,69 +1084,136 @@ class WarmShampoo(torch.optim.Optimizer):
                     if self.variant == 'graft':
                         s['v'] = torch.zeros_like(s['m'])
                     bc2_0 = 1.0 - cb
-                    if mode in ('two_sided', 'left'):
-                        eye_l = torch.eye(m_d, device=dev, dtype=BF16).unsqueeze(0).expand(b, -1, -1).contiguous()
-                        s['cl'] = (1.0 - cb) * mm32(gb, gb.transpose(-1, -2)) / float(n_d)
-                        s['ql'] = eye_l
-                        s['pl'] = eye_l.clone()
-                    if mode in ('two_sided', 'right'):
-                        eye_r = torch.eye(n_d, device=dev, dtype=BF16).unsqueeze(0).expand(b, -1, -1).contiguous()
-                        s['cr'] = (1.0 - cb) * mm32(gb.transpose(-1, -2), gb) / float(m_d)
-                        s['qr'] = eye_r
-                        s['pr'] = eye_r.clone()
+                    if self.variant == 'kl' and self.sandwich_mode == 'factored':
+                        if mode != 'two_sided':
+                            raise ValueError("WarmShampoo sandwich_mode='factored' requires mode='two_sided'")
+                        gf_full = torch.stack(grads).float()
+                        s['vr'] = torch.zeros(b, m_d, device=dev, dtype=FP32)
+                        s['vc'] = torch.zeros(b, n_d, device=dev, dtype=FP32)
+                        gf_sq = gf_full.square()
+                        vr0 = gf_sq.mean(dim=-1, keepdim=True)
+                        vc0 = gf_sq.mean(dim=-2, keepdim=True)
+                        v_hat0 = (vr0 * vc0) / vr0.mean(dim=-2, keepdim=True).clamp_min(1e-30)
+                        gt = (gf_full / (v_hat0.sqrt().add_(eps))).to(BF16)
+                        eye_lf = torch.eye(m_d, device=dev, dtype=FP32).unsqueeze(0).expand(b, -1, -1)
+                        eye_rf = torch.eye(n_d, device=dev, dtype=FP32).unsqueeze(0).expand(b, -1, -1)
+                        s['cl'] = (bc2_0 * (0.5 * eye_lf + 0.5 * mm32(gt, gt.transpose(-1, -2)) / float(n_d))).contiguous()
+                        s['cr'] = (bc2_0 * (0.5 * eye_rf + 0.5 * mm32(gt.transpose(-1, -2), gt) / float(m_d))).contiguous()
+                        s['ql'], s['pl'] = self._eigh_inv_root(s['cl'], power, bc2_0)
+                        s['qr'], s['pr'] = self._eigh_inv_root(s['cr'], power, bc2_0)
+                    elif self.variant == 'kl':
+                        g_sq_sum = gf.square().sum(dim=(1, 2))
+                        g_rms = (g_sq_sum / float(m_d * n_d)).clamp_min(1e-16).sqrt().view(b, 1, 1)
+                        if mode in ('two_sided', 'left'):
+                            eye_lf = torch.eye(m_d, device=dev, dtype=FP32).unsqueeze(0).expand(b, -1, -1)
+                            s['cl'] = (bc2_0 * (0.5 * g_rms * eye_lf + 0.5 * mm32(gb, gb.transpose(-1, -2)) / (float(n_d) * g_rms))).contiguous()
+                            s['ql'], s['pl'] = self._eigh_inv_root(s['cl'], power, bc2_0)
+                        if mode in ('two_sided', 'right'):
+                            eye_rf = torch.eye(n_d, device=dev, dtype=FP32).unsqueeze(0).expand(b, -1, -1)
+                            s['cr'] = (bc2_0 * (0.5 * g_rms * eye_rf + 0.5 * mm32(gb.transpose(-1, -2), gb) / (float(m_d) * g_rms))).contiguous()
+                            s['qr'], s['pr'] = self._eigh_inv_root(s['cr'], power, bc2_0)
+                    else:
+                        if mode in ('two_sided', 'left'):
+                            eye_l = torch.eye(m_d, device=dev, dtype=BF16).unsqueeze(0).expand(b, -1, -1).contiguous()
+                            s['cl'] = (1.0 - cb) * mm32(gb, gb.transpose(-1, -2)) / float(n_d)
+                            s['ql'] = eye_l
+                            s['pl'] = eye_l.clone()
+                        if mode in ('two_sided', 'right'):
+                            eye_r = torch.eye(n_d, device=dev, dtype=BF16).unsqueeze(0).expand(b, -1, -1).contiguous()
+                            s['cr'] = (1.0 - cb) * mm32(gb.transpose(-1, -2), gb) / float(m_d)
+                            s['qr'] = eye_r
+                            s['pr'] = eye_r.clone()
+                    s['age'] = torch.zeros((), device=dev, dtype=FP32)
+                    s['lr'] = torch.tensor(lr, device=dev, dtype=FP32)
+                    s['bc2'] = torch.tensor(bc2_0, device=dev, dtype=FP32)
                     continue
 
-                p = torch.stack(params)
-                gb = torch.stack(grads).to(BF16)
-                gf = gb.float()
-                mf = b1 * s['m'].float() + (1.0 - b1) * gf
-                bc1 = 1.0 - b1 ** age
-                mb = (mf / bc1).to(BF16)
+                s['age'].fill_(age)
+                s['lr'].fill_(lr)
                 if mode == 'two_sided':
-                    u = mm32(torch.bmm(s['pl'], mb), s['pr'])
-                elif mode == 'left':
-                    u = mm32(s['pl'], mb)
+                    ord_fn = self._get_ord_2s(g, dev.type)
+                    if self.variant == 'kl' and self.sandwich_mode == 'factored':
+                        ord_fn(params, grads, s['m'], s['vr'], s['vc'], s['cl'], s['cr'], s['pl'], s['pr'], s['age'], s['lr'])
+                    elif self.variant == 'kl':
+                        ord_fn(params, grads, s['m'], s['cl'], s['cr'], s['pl'], s['pr'], s['age'], s['lr'])
+                    else:
+                        ord_fn(params, grads, s['m'], s['v'], s['cl'], s['cr'], s['pl'], s['pr'], s['age'], s['lr'])
+                elif self.variant == 'kl' and mode in ('left', 'right'):
+                    ord_fn = self._get_ord_1s_kl(g, mode, dev.type)
+                    if mode == 'left':
+                        ord_fn(params, grads, s['m'], s['cl'], s['pl'], s['age'], s['lr'])
+                    else:
+                        ord_fn(params, grads, s['m'], s['cr'], s['pr'], s['age'], s['lr'])
                 else:
-                    u = mm32(mb, s['pr'])
-
-                if self.variant == 'graft':
-                    vf = b2 * s['v'].float() + (1.0 - b2) * gf.square()
-                    s['v'].copy_(vf.to(BF16))
-                    bc2_v = 1.0 - b2 ** age
-                    u_adam = (mf / bc1) / ((vf / bc2_v).sqrt() + eps)
-                    g_scale = u_adam.norm(dim=(1, 2), keepdim=True) / u.norm(dim=(1, 2), keepdim=True).clamp_min(1e-12)
-                    u = u * g_scale
-                elif self.rms_cap > 0.0:
-                    u_rms = u.square().mean(dim=(1, 2)).sqrt().clamp_min(1e-12)
-                    u = u * torch.minimum(torch.ones_like(u_rms), self.rms_cap / u_rms).view(b, 1, 1)
-
-                p.copy_((p - lr * u) * (1.0 - lr * wd))
-                s['m'].copy_(mf.to(BF16))
-                for param, val in zip(params, p.unbind(0)):
-                    param.copy_(val)
-
-                # Update covariances (coupled KL if variant='kl', raw if 'graft')
-                if self.variant == 'kl' and mode == 'two_sided':
-                    gpr = torch.bmm(gb, s['pr'])
-                    plg = torch.bmm(s['pl'], gb)
-                    s['cl'].mul_(cb).add_(mm32(gpr, gpr.transpose(-1, -2)), alpha=(1.0 - cb) / float(n_d))
-                    s['cr'].mul_(cb).add_(mm32(plg.transpose(-1, -2), plg), alpha=(1.0 - cb) / float(m_d))
-                else:
-                    if mode in ('two_sided', 'left'):
+                    gb = torch.stack(grads).to(BF16)
+                    gf = gb.float()
+                    mf = b1 * s['m'].float() + (1.0 - b1) * gf
+                    bc1 = 1.0 - b1 ** age
+                    mb = (mf / bc1).to(BF16)
+                    u = mm32(s['pl'], mb) if mode == 'left' else mm32(mb, s['pr'])
+                    if self.variant == 'graft':
+                        vf = b2 * s['v'].float() + (1.0 - b2) * gf.square()
+                        s['v'].copy_(vf.to(BF16))
+                        bc2_v = 1.0 - b2 ** age
+                        u_adam = (mf / bc1) / ((vf / bc2_v).sqrt() + eps)
+                        g_scale = u_adam.norm(dim=(1, 2), keepdim=True) / u.norm(dim=(1, 2), keepdim=True).clamp_min(1e-12)
+                        u = u * g_scale
+                    elif self.rms_cap > 0.0:
+                        u_rms = u.square().mean(dim=(1, 2)).sqrt().clamp_min(1e-12)
+                        u = u * torch.minimum(torch.ones_like(u_rms), self.rms_cap / u_rms).view(b, 1, 1)
+                    _apply_param_update(params, u, lr, 1.0 - lr * wd)
+                    s['m'].copy_(mf.to(BF16))
+                    if mode == 'left':
                         s['cl'].mul_(cb).add_(mm32(gb, gb.transpose(-1, -2)), alpha=(1.0 - cb) / float(n_d))
-                    if mode in ('two_sided', 'right'):
+                    else:
                         s['cr'].mul_(cb).add_(mm32(gb.transpose(-1, -2), gb), alpha=(1.0 - cb) / float(m_d))
 
                 if do_ref:
-                    bc2_c = 1.0 - cb ** (age + 1)
-                    if dev.type == 'cuda':
-                        torch.backends.cuda.matmul.allow_tf32 = False
+                    s['bc2'].fill_(1.0 - cb ** (age + 1))
+                    if self.variant == 'kl' and mode == 'two_sided':
+                        tr_l = s['cl'].diagonal(dim1=-2, dim2=-1).sum(dim=-1).clamp_min(1e-24)
+                        tr_r = s['cr'].diagonal(dim1=-2, dim2=-1).sum(dim=-1).clamp_min(1e-24)
+                        gamma = ((tr_l / float(m_d)) / (tr_r / float(n_d))).sqrt().view(b, 1, 1)
+                        s['cl'].div_(gamma)
+                        s['cr'].mul_(gamma)
+                    ref_groups.append((mode, dev, s, power))
+
+            if ref_groups:
+                pending = []
+                ok_tensors = []
+                for mode, dev, s, power in ref_groups:
+                    qln = okl = qrn = okr = None
                     if mode in ('two_sided', 'left'):
-                        s['ql'], s['pl'] = self._inv_root(s['cl'], s['ql'], power, bc2_c)
+                        qln, okl = self._refresh_basis_nosync(s['cl'], s['ql'])
+                        if okl is not None:
+                            ok_tensors.append(okl)
                     if mode in ('two_sided', 'right'):
-                        s['qr'], s['pr'] = self._inv_root(s['cr'], s['qr'], power, bc2_c)
-                    if dev.type == 'cuda':
-                        torch.backends.cuda.matmul.allow_tf32 = True
+                        qrn, okr = self._refresh_basis_nosync(s['cr'], s['qr'])
+                        if okr is not None:
+                            ok_tensors.append(okr)
+                    pending.append((mode, dev, s, power, qln, okl, qrn, okr))
+
+                # Single CPU-GPU sync across all refreshed groups per step.
+                any_bad = bool(ok_tensors) and (not bool(torch.cat(ok_tensors).all()))
+                repaired = []
+                for mode, dev, s, power, qln, okl, qrn, okr in pending:
+                    if any_bad:
+                        if qln is not None:
+                            qln = self._repair_basis(s['cl'], s['ql'], qln, okl)
+                        if qrn is not None:
+                            qrn = self._repair_basis(s['cr'], s['qr'], qrn, okr)
+                    repaired.append((mode, dev, s, power, qln, qrn))
+
+                if torch.cuda.is_available():
+                    torch.backends.cuda.matmul.allow_tf32 = True
+                for mode, dev, s, power, qln, qrn in repaired:
+                    build_inv = self._get_build_inv(power, dev.type)
+                    if qln is not None:
+                        s['ql'] = qln
+                        s['pl'] = build_inv(s['cl'], qln, s['bc2'])
+                    if qrn is not None:
+                        s['qr'] = qrn
+                        s['pr'] = build_inv(s['cr'], qrn, s['bc2'])
         finally:
             if torch.cuda.is_available():
                 torch.backends.cuda.matmul.allow_tf32 = prev_tf32
@@ -806,9 +1241,8 @@ def _subspace_refresh_factor(y_ext: torch.Tensor, q_ext: torch.Tensor):
 
 def _subspace_ord_large_left(params, grads, m_c, v_c, m_r, v_r, c_s, q_s, y_ext, q_ext, age, lr, *,
                              r, beta1, beta2, cov_beta, eps, weight_decay):
-    p, g = torch.stack(params), torch.stack(grads)
-    gb = g.to(BF16)
-    qc = q_ext[:, :, :r]
+    gb = torch.stack(grads).to(BF16)
+    qc = q_ext[:, :, :r].contiguous()
     g_s = torch.bmm(gb, q_s)
     g_core = torch.bmm(qc.transpose(-1, -2), g_s)
     g_res = torch.baddbmm(g_s, qc, g_core, beta=1.0, alpha=-1.0)
@@ -822,21 +1256,18 @@ def _subspace_ord_large_left(params, grads, m_c, v_c, m_r, v_r, c_s, q_s, y_ext,
     u_s = torch.baddbmm(ur, qc, uc, beta=1.0, alpha=1.0)
     u_w = mm32(u_s, q_s.transpose(-1, -2))
     corr = torch.sqrt(1.0 - beta2 ** age) / (1.0 - beta1 ** age)
-    p.copy_((p - lr * corr * u_w) * (1.0 - lr * weight_decay))
+    _apply_param_update(params, u_w, lr * corr, 1.0 - lr * weight_decay)
     m_c.copy_(mcf.to(BF16)); v_c.copy_(vcf.to(BF16))
     m_r.copy_(mrf.to(BF16)); v_r.copy_(vrf.to(BF16))
     c_s.mul_(cov_beta).add_(mm32(gb.transpose(-1, -2), gb), alpha=1.0 - cov_beta)
     gtq = torch.bmm(gb.transpose(-1, -2), q_ext)
     y_ext.mul_(cov_beta).add_(mm32(gb, gtq), alpha=1.0 - cov_beta)
-    for parameter, value in zip(params, p.unbind(0)):
-        parameter.copy_(value)
 
 
 def _subspace_ord_large_right(params, grads, m_c, v_c, m_r, v_r, c_s, q_s, y_ext, q_ext, age, lr, *,
                               r, beta1, beta2, cov_beta, eps, weight_decay):
-    p, g = torch.stack(params), torch.stack(grads)
-    gb = g.to(BF16)
-    qc = q_ext[:, :, :r]
+    gb = torch.stack(grads).to(BF16)
+    qc = q_ext[:, :, :r].contiguous()
     g_s = torch.bmm(q_s.transpose(-1, -2), gb)
     g_core = torch.bmm(g_s, qc)
     g_res = torch.baddbmm(g_s, g_core, qc.transpose(-1, -2), beta=1.0, alpha=-1.0)
@@ -850,26 +1281,129 @@ def _subspace_ord_large_right(params, grads, m_c, v_c, m_r, v_r, c_s, q_s, y_ext
     u_s = torch.baddbmm(ur, uc, qc.transpose(-1, -2), beta=1.0, alpha=1.0)
     u_w = mm32(q_s, u_s)
     corr = torch.sqrt(1.0 - beta2 ** age) / (1.0 - beta1 ** age)
-    p.copy_((p - lr * corr * u_w) * (1.0 - lr * weight_decay))
+    _apply_param_update(params, u_w, lr * corr, 1.0 - lr * weight_decay)
     m_c.copy_(mcf.to(BF16)); v_c.copy_(vcf.to(BF16))
     m_r.copy_(mrf.to(BF16)); v_r.copy_(vrf.to(BF16))
     c_s.mul_(cov_beta).add_(mm32(gb, gb.transpose(-1, -2)), alpha=1.0 - cov_beta)
     gq = torch.bmm(gb, q_ext)
     y_ext.mul_(cov_beta).add_(mm32(gb.transpose(-1, -2), gq), alpha=1.0 - cov_beta)
-    for parameter, value in zip(params, p.unbind(0)):
-        parameter.copy_(value)
+
+
+def _subspace_ord_both(params, grads, m_c, v_c, m_r, v_r, yl_ext, ql_ext, yr_ext, qr_ext, age, lr, *,
+                       r_l, r_r, beta1, beta2, cov_beta, eps, weight_decay):
+    gb = torch.stack(grads).to(BF16)
+    qcl = ql_ext[:, :, :r_l].contiguous()
+    qcr = qr_ext[:, :, :r_r].contiguous()
+    g_core = torch.bmm(torch.bmm(qcl.transpose(-1, -2), gb), qcr)
+    g_res = torch.baddbmm(gb, torch.bmm(qcl, g_core), qcr.transpose(-1, -2), beta=1.0, alpha=-1.0)
+    mcf = beta1 * m_c.float() + (1.0 - beta1) * g_core.float()
+    vcf = beta2 * v_c.float() + (1.0 - beta2) * g_core.float().square()
+    mrf = beta1 * m_r.float() + (1.0 - beta1) * g_res.float()
+    vrf = beta2 * v_r.float() + (1.0 - beta2) * g_res.float().square()
+    uc = (mcf / (vcf.sqrt() + eps)).to(BF16)
+    ur = (mrf / (vrf.sqrt() + eps)).to(BF16)
+    ur_core = torch.bmm(torch.bmm(qcl.transpose(-1, -2), ur), qcr)
+    u_delta = mm32(qcl, (uc - ur_core).to(BF16)).to(BF16)
+    u_w = ur.float() + mm32(u_delta, qcr.transpose(-1, -2))
+    corr = torch.sqrt(1.0 - beta2 ** age) / (1.0 - beta1 ** age)
+    _apply_param_update(params, u_w, lr * corr, 1.0 - lr * weight_decay)
+    m_c.copy_(mcf.to(BF16)); v_c.copy_(vcf.to(BF16))
+    m_r.copy_(mrf.to(BF16)); v_r.copy_(vrf.to(BF16))
+    yl_ext.mul_(cov_beta).add_(mm32(gb, torch.bmm(gb.transpose(-1, -2), ql_ext)), alpha=1.0 - cov_beta)
+    yr_ext.mul_(cov_beta).add_(mm32(gb.transpose(-1, -2), torch.bmm(gb, qr_ext)), alpha=1.0 - cov_beta)
+
+
+def _subspace_transport_1side(m_c, v_c, m_r, v_r, q_ext, y_ext, q_s, q_ext_n, y_ext_n, q_s_n, *, r_act: int, is_left: bool):
+    qc_o = q_ext[:, :, :r_act]
+    qc_n = q_ext_n[:, :, :r_act]
+    t_s = mm32(q_s_n.transpose(-1, -2), q_s)
+    t_sc, p_sc = t_s.to(BF16), t_s.square().to(BF16)
+    t_l = mm32(qc_n.transpose(-1, -2), qc_o)
+    r_perp = qc_n.float() - torch.bmm(qc_o.float(), t_l.transpose(-1, -2))
+    s_perp = qc_o.float() - torch.bmm(qc_n.float(), t_l)
+    p_l = t_l.square().to(BF16)
+    r2_c = r_perp.square().to(BF16)
+    s2_c = s_perp.square().to(BF16)
+    d_res = (1.0 - r_perp.square().sum(dim=-1)).clamp_min(0.0)
+    if is_left:
+        ms_o = torch.baddbmm(m_r, qc_o, m_c, beta=1.0, alpha=1.0)
+        ms_n = torch.bmm(ms_o, t_sc.transpose(-1, -2))
+        mc_n = torch.bmm(qc_n.transpose(-1, -2), ms_n)
+        mr_n = torch.baddbmm(ms_n, qc_n, mc_n, beta=1.0, alpha=-1.0)
+        vc_s = mm32(v_c, p_sc.transpose(-1, -2)).clamp_min(0.0).to(BF16)
+        vr_s = mm32(v_r, p_sc.transpose(-1, -2)).clamp_min(0.0).to(BF16)
+        vc_n = (mm32(p_l, vc_s) + mm32(r2_c.transpose(-1, -2), vr_s)).clamp_min(0.0).to(BF16)
+        vr_n = (d_res.unsqueeze(-1) * vr_s.float() + mm32(s2_c, vc_s)).clamp_min(0.0).to(BF16)
+    else:
+        ms_o = torch.baddbmm(m_r, m_c, qc_o.transpose(-1, -2), beta=1.0, alpha=1.0)
+        ms_n = torch.bmm(t_sc, ms_o)
+        mc_n = torch.bmm(ms_n, qc_n)
+        mr_n = torch.baddbmm(ms_n, mc_n, qc_n.transpose(-1, -2), beta=1.0, alpha=-1.0)
+        vc_s = mm32(p_sc, v_c).clamp_min(0.0).to(BF16)
+        vr_s = mm32(p_sc, v_r).clamp_min(0.0).to(BF16)
+        vc_n = (mm32(vc_s, p_l.transpose(-1, -2)) + mm32(vr_s, r2_c)).clamp_min(0.0).to(BF16)
+        vr_n = (vr_s.float() * d_res.unsqueeze(-2) + mm32(vc_s, s2_c.transpose(-1, -2))).clamp_min(0.0).to(BF16)
+    m_c.copy_(mc_n); m_r.copy_(mr_n)
+    v_c.copy_(vc_n); v_r.copy_(vr_n)
+    q_ext.copy_(q_ext_n); y_ext.copy_(y_ext_n); q_s.copy_(q_s_n)
+
+
+def _subspace_transport_both(m_c, v_c, m_r, v_r, ql_ext, yl_ext, qr_ext, yr_ext, ql_ext_n, yl_ext_n, qr_ext_n, yr_ext_n, *, r_l: int, r_r: int):
+    qcl_o, qcl_n = ql_ext[:, :, :r_l], ql_ext_n[:, :, :r_l]
+    qcr_o, qcr_n = qr_ext[:, :, :r_r], qr_ext_n[:, :, :r_r]
+    # Exact total-momentum preservation across core/residual boundary
+    m_tot = torch.baddbmm(m_r, torch.bmm(qcl_o, m_c), qcr_o.transpose(-1, -2), beta=1.0, alpha=1.0)
+    mc_n = torch.bmm(torch.bmm(qcl_n.transpose(-1, -2), m_tot), qcr_n)
+    mr_n = torch.baddbmm(m_tot, torch.bmm(qcl_n, mc_n), qcr_n.transpose(-1, -2), beta=1.0, alpha=-1.0)
+    # Non-negative mass-conserving Core <-> Residual variance transfer
+    tl = mm32(qcl_n.transpose(-1, -2), qcl_o)
+    tr = mm32(qcr_n.transpose(-1, -2), qcr_o)
+    pl, pr = tl.square(), tr.square()
+    vcf, vrf = v_c.float(), v_r.float()
+    vc_keep = torch.bmm(torch.bmm(pl, vcf), pr.transpose(-1, -2))
+    keep_l = pl.sum(dim=-2).clamp(0.0, 1.0)
+    keep_r = pr.sum(dim=-2).clamp(0.0, 1.0)
+    vc_spill = (1.0 - keep_l.unsqueeze(-1) * keep_r.unsqueeze(-2)).clamp_min(0.0) * vcf
+
+    qcl_of, qcr_of = qcl_o.float(), qcr_o.float()
+    ul_mat = torch.bmm(qcl_of, tl.transpose(-1, -2))
+    ur_mat = torch.bmm(qcr_of, tr.transpose(-1, -2))
+    el = (qcl_n.float() - ul_mat).square()
+    er = (qcr_n.float() - ur_mat).square()
+    ul = ul_mat.square()
+    ur_p = ur_mat.square()
+    r_tot = ur_p + er
+    vr_to_c = (
+        torch.bmm(torch.bmm(el.transpose(-1, -2), vrf), r_tot)
+        + torch.bmm(torch.bmm(ul.transpose(-1, -2), vrf), er)
+    )
+    f_l_e = el.sum(dim=-1, keepdim=True)
+    f_l_u = ul.sum(dim=-1, keepdim=True)
+    f_r_tot = r_tot.sum(dim=-1).unsqueeze(-2)
+    f_r_e = er.sum(dim=-1).unsqueeze(-2)
+    f_pull = (f_l_e * f_r_tot + f_l_u * f_r_e).clamp(0.0, 1.0)
+    qol2, qor2 = qcl_of.square(), qcr_of.square()
+    vc_n = (vc_keep + vr_to_c).clamp_min(0.0).to(BF16)
+    vr_n = ((1.0 - f_pull) * vrf + torch.bmm(torch.bmm(qol2, vc_spill), qor2.transpose(-1, -2))).clamp_min(0.0).to(BF16)
+
+    m_c.copy_(mc_n); m_r.copy_(mr_n)
+    v_c.copy_(vc_n); v_r.copy_(vr_n)
+    ql_ext.copy_(ql_ext_n); yl_ext.copy_(yl_ext_n)
+    qr_ext.copy_(qr_ext_n); yr_ext.copy_(yr_ext_n)
 
 
 class SubspaceCoreResSOAP(torch.optim.Optimizer):
-    """Subspace Low-Rank Core/Residual SOAP: full 2-sided SOAP <= small_dim, thin linear-EMA
-    subspace + exact Core<->Residual V transport on wide dims (> small_dim).
+    """Uniform Low-Rank Core/Residual SOAP: thin linear-EMA subspace + exact Core<->Residual
+    V transport on every axis with d > small_dim (default small_dim=0 => 2 * rank_large).
     """
 
     def __init__(self, params, *, lr=1.5e-3, betas=(0.95, 0.95), shampoo_beta=0.95, eps=1e-8,
                  weight_decay=0.05, refresh_freq=10, rank_large: int = 384, oversample: int = 32,
-                 small_dim: int = 1536, bcgs2_panels: int = 8, compile_kernels: bool = True):
+                 small_dim: int = 0, bcgs2_panels: int = 8, qr_passes: int = 3,
+                 tf32_refresh: bool = False, compile_kernels: bool = True):
         from procrustes_soap import _ordinary_group_inplace
         self._ord_two_sided = _ordinary_group_inplace
+        eff_small = (2 * int(rank_large)) if int(small_dim) <= 0 else int(small_dim)
         raw = list(params)
         if raw and isinstance(raw[0], torch.Tensor):
             raw = [dict(params=raw)]
@@ -882,9 +1416,13 @@ class SubspaceCoreResSOAP(torch.optim.Optimizer):
                 wd = float(g.get('weight_decay', weight_decay))
                 pk = float(g.get('peak_lr', rate))
                 m_d, n_d = p.shape
-                if m_d <= small_dim and n_d <= small_dim:
+                sub_l = m_d > eff_small
+                sub_r = n_d > eff_small
+                if not sub_l and not sub_r:
                     gmode = 'full_sq'
-                elif m_d > small_dim:
+                elif sub_l and sub_r:
+                    gmode = 'sub_both'
+                elif sub_l:
                     gmode = 'sub_left'
                 else:
                     gmode = 'sub_right'
@@ -899,8 +1437,10 @@ class SubspaceCoreResSOAP(torch.optim.Optimizer):
         self.refresh_freq = int(refresh_freq)
         self.rank_large = int(rank_large)
         self.oversample = int(oversample)
-        self.small_dim = int(small_dim)
+        self.small_dim = eff_small
         self.bcgs2_panels = int(bcgs2_panels)
+        self.qr_passes = int(qr_passes)
+        self.tf32_refresh = bool(tf32_refresh)
         self.compile_kernels = bool(compile_kernels)
         self.call = 0
         self.last_event = None
@@ -908,7 +1448,10 @@ class SubspaceCoreResSOAP(torch.optim.Optimizer):
         self.qr_fallbacks = 0
         self.refresh_fallbacks = 0
         self._ord_fns: dict = {}
-        self._bcgs_fn = None
+        self._bcgs_pow_fn = None
+        self._bcgs_orth_fn = None
+        self._thin_ref_fn = None
+        self._trans_fns: dict = {}
 
     def _compile(self, fn, dev_type):
         return torch.compile(fn, fullgraph=True, dynamic=False) if (self.compile_kernels and dev_type == 'cuda') else fn
@@ -919,15 +1462,49 @@ class SubspaceCoreResSOAP(torch.optim.Optimizer):
         return r, ext
 
     def _get_bcgs(self, dev_type):
-        if self._bcgs_fn is None:
+        if self._bcgs_orth_fn is None:
             p = self.bcgs2_panels
-            def _bcgs(c_i, q_i):
+            def _bcgs_all(c_i, q_i):
                 qn, _, ok, _ = qr_basis_bcgs2_cholqr(c_i, q_i, BF16, num_panels=p, orth_tol=1e-2)
                 return qn, ok
-            self._bcgs_fn = self._compile(_bcgs, dev_type)
-        return self._bcgs_fn
+            self._bcgs_orth_fn = self._compile(_bcgs_all, dev_type)
+        return self._bcgs_orth_fn
+
+    def _get_thin_ref(self, dev_type):
+        if self._thin_ref_fn is None:
+            from functools import partial
+            self._thin_ref_fn = partial(
+                self._compile(_refresh_factor_graphable, dev_type),
+                state_dtype=BF16, qr_passes=self.qr_passes, orth_tol=1e-2,
+            )
+        return self._thin_ref_fn
+
+    def _refresh_thin(self, y_ext: torch.Tensor, q_ext: torch.Tensor, dev_type: str):
+        if dev_type == 'cuda':
+            torch.backends.cuda.matmul.allow_tf32 = self.tf32_refresh
+        u_new, y_new, ok = self._get_thin_ref(dev_type)(y_ext, q_ext)
+        if bool((~ok).any()):
+            if dev_type == 'cuda':
+                torch.backends.cuda.matmul.allow_tf32 = False
+            u_new = u_new.clone()
+            y_new = y_new.clone()
+            qf = q_ext.float()
+            scores = (qf * y_ext).sum(dim=-2)
+            order = scores.argsort(dim=-1, descending=True)
+            for i in (~ok).nonzero(as_tuple=False).flatten().tolist():
+                self.proc_fallbacks += 1
+                idx = order[i:i + 1].unsqueeze(-2).expand_as(y_ext[i:i + 1])
+                y_ord = y_ext[i:i + 1].gather(-1, idx)
+                q_ord = qf[i:i + 1].gather(-1, idx)
+                u_i = torch.linalg.qr(y_ord, mode='reduced').Q
+                t_i = torch.bmm(q_ord.transpose(-1, -2), u_i)
+                u_new[i] = u_i[0].to(BF16)
+                y_new[i] = torch.bmm(y_ord, t_i)[0]
+        return u_new, y_new
 
     def _refresh_small_side(self, c_i, q_i, dev_type):
+        if dev_type == 'cuda':
+            torch.backends.cuda.matmul.allow_tf32 = False
         if c_i.shape[-1] % self.bcgs2_panels == 0 and c_i.shape[-1] >= 64:
             qn, ok = self._get_bcgs(dev_type)(c_i, q_i)
             if bool((~ok).any()):
@@ -937,6 +1514,21 @@ class SubspaceCoreResSOAP(torch.optim.Optimizer):
                     qn[i:i + 1] = qr_basis_householder(c_i[i:i + 1], q_i[i:i + 1], BF16)[0]
             return qn
         return qr_basis_householder(c_i, q_i, BF16)[0]
+
+    def _get_trans(self, gm: str, r_l: int, r_r: int, dev_type: str):
+        from functools import partial
+        key = (gm, r_l, r_r, dev_type)
+        if key not in self._trans_fns:
+            if gm == 'sub_both':
+                self._trans_fns[key] = partial(
+                    self._compile(_subspace_transport_both, dev_type), r_l=r_l, r_r=r_r,
+                )
+            else:
+                r_act = r_l if gm == 'sub_left' else r_r
+                self._trans_fns[key] = partial(
+                    self._compile(_subspace_transport_1side, dev_type), r_act=r_act, is_left=(gm == 'sub_left'),
+                )
+        return self._trans_fns[key]
 
     def _get_ord(self, group, shape):
         from functools import partial
@@ -953,6 +1545,8 @@ class SubspaceCoreResSOAP(torch.optim.Optimizer):
             )
             if gm == 'full_sq':
                 self._ord_fns[key] = partial(self._compile(self._ord_two_sided, dev), compute_dtype=BF16, **cfg)
+            elif gm == 'sub_both':
+                self._ord_fns[key] = partial(self._compile(_subspace_ord_both, dev), r_l=r_l, r_r=r_r, **cfg)
             elif gm == 'sub_left':
                 self._ord_fns[key] = partial(self._compile(_subspace_ord_large_left, dev), r=r_l, **cfg)
             else:
@@ -1004,6 +1598,18 @@ class SubspaceCoreResSOAP(torch.optim.Optimizer):
                         for ck, qk in (('cl', 'ql'), ('cr', 'qr')):
                             mat = 0.5 * (s[ck] + s[ck].transpose(-1, -2))
                             s[qk] = torch.linalg.eigh(mat).eigenvectors.flip(-1).to(BF16).contiguous()
+                    elif gm == 'sub_both':
+                        r_l, ext_l = self._rank_for_dim(m_d)
+                        r_r, ext_r = self._rank_for_dim(n_d)
+                        s['m_c'] = torch.zeros(b, r_l, r_r, device=dev, dtype=BF16)
+                        s['v_c'] = torch.zeros_like(s['m_c'])
+                        s['m_r'] = torch.zeros(b, m_d, n_d, device=dev, dtype=BF16)
+                        s['v_r'] = torch.zeros_like(s['m_r'])
+                        ql_ext, qr_ext = SpikeFlatKLShampoo._cold_init_thin_q_pair(gb, ext_l, ext_r, BF16)
+                        s['ql_ext'] = ql_ext
+                        s['qr_ext'] = qr_ext
+                        s['yl_ext'] = (1.0 - cb) * mm32(gb, torch.bmm(gb.transpose(-1, -2), ql_ext))
+                        s['yr_ext'] = (1.0 - cb) * mm32(gb.transpose(-1, -2), torch.bmm(gb, qr_ext))
                     elif gm == 'sub_left':
                         r_l, ext_l = self._rank_for_dim(m_d)
                         s['m_c'] = torch.zeros(b, r_l, n_d, device=dev, dtype=BF16)
@@ -1036,8 +1642,6 @@ class SubspaceCoreResSOAP(torch.optim.Optimizer):
                 if gm == 'full_sq':
                     ord_fn(params, grads, s['m'], s['v'], s['cl'], s['cr'], s['ql'], s['qr'], s['age'], s['lr'])
                     if do_ref:
-                        if dev.type == 'cuda':
-                            torch.backends.cuda.matmul.allow_tf32 = False
                         q_ln = self._refresh_small_side(s['cl'], s['ql'], dev.type)
                         q_rn = self._refresh_small_side(s['cr'], s['qr'], dev.type)
                         if dev.type == 'cuda':
@@ -1045,53 +1649,34 @@ class SubspaceCoreResSOAP(torch.optim.Optimizer):
                         s['m'].copy_(transport_moment_dense(s['m'], s['ql'], s['qr'], q_ln, q_rn, BF16))
                         s['v'].copy_(transport_variance_dense(s['v'], s['ql'], s['qr'], q_ln, q_rn, BF16))
                         s['ql'].copy_(q_ln); s['qr'].copy_(q_rn)
+                elif gm == 'sub_both':
+                    ord_fn(params, grads, s['m_c'], s['v_c'], s['m_r'], s['v_r'],
+                           s['yl_ext'], s['ql_ext'], s['yr_ext'], s['qr_ext'], s['age'], s['lr'])
+                    if do_ref:
+                        r_l, _ = self._rank_for_dim(m_d)
+                        r_r, _ = self._rank_for_dim(n_d)
+                        ql_n, yl_n = self._refresh_thin(s['yl_ext'], s['ql_ext'], dev.type)
+                        qr_n, yr_n = self._refresh_thin(s['yr_ext'], s['qr_ext'], dev.type)
+                        if dev.type == 'cuda':
+                            torch.backends.cuda.matmul.allow_tf32 = True
+                        tr_fn = self._get_trans('sub_both', r_l, r_r, dev.type)
+                        tr_fn(s['m_c'], s['v_c'], s['m_r'], s['v_r'],
+                              s['ql_ext'], s['yl_ext'], s['qr_ext'], s['yr_ext'],
+                              ql_n, yl_n, qr_n, yr_n)
                 else:
                     ord_fn(params, grads, s['m_c'], s['v_c'], s['m_r'], s['v_r'],
                            s['c_s'], s['q_s'], s['y_ext'], s['q_ext'], s['age'], s['lr'])
                     if do_ref:
-                        r_act = self._rank_for_dim(m_d if gm == 'sub_left' else n_d)[0]
-                        if dev.type == 'cuda':
-                            torch.backends.cuda.matmul.allow_tf32 = False
-                        q_ext_n, y_ext_n, fb_s = _subspace_refresh_factor(s['y_ext'], s['q_ext'])
-                        self.proc_fallbacks += fb_s
+                        r_l, _ = self._rank_for_dim(m_d)
+                        r_r, _ = self._rank_for_dim(n_d)
+                        q_ext_n, y_ext_n = self._refresh_thin(s['y_ext'], s['q_ext'], dev.type)
                         q_s_n = self._refresh_small_side(s['c_s'], s['q_s'], dev.type)
                         if dev.type == 'cuda':
                             torch.backends.cuda.matmul.allow_tf32 = True
-
-                        qc_o = s['q_ext'][:, :, :r_act]
-                        qc_n = q_ext_n[:, :, :r_act]
-                        t_s = mm32(q_s_n.transpose(-1, -2), s['q_s'])
-                        t_sc, p_sc = t_s.to(BF16), t_s.square().to(BF16)
-                        t_l = mm32(qc_n.transpose(-1, -2), qc_o)
-                        r_perp = qc_n.float() - torch.bmm(qc_o.float(), t_l.transpose(-1, -2))
-                        s_perp = qc_o.float() - torch.bmm(qc_n.float(), t_l)
-                        p_l = t_l.square().to(BF16)
-                        r2_c = r_perp.square().to(BF16)
-                        s2_c = s_perp.square().to(BF16)
-                        d_res = (1.0 - r_perp.square().sum(dim=-1)).clamp_min(0.0)
-
-                        if gm == 'sub_left':
-                            ms_o = torch.baddbmm(s['m_r'], qc_o, s['m_c'], beta=1.0, alpha=1.0)
-                            ms_n = torch.bmm(ms_o, t_sc.transpose(-1, -2))
-                            mc_n = torch.bmm(qc_n.transpose(-1, -2), ms_n)
-                            mr_n = torch.baddbmm(ms_n, qc_n, mc_n, beta=1.0, alpha=-1.0)
-                            vc_s = mm32(s['v_c'], p_sc.transpose(-1, -2)).clamp_min(0.0).to(BF16)
-                            vr_s = mm32(s['v_r'], p_sc.transpose(-1, -2)).clamp_min(0.0).to(BF16)
-                            vc_n = (mm32(p_l, vc_s) + mm32(r2_c.transpose(-1, -2), vr_s)).clamp_min(0.0).to(BF16)
-                            vr_n = (d_res.unsqueeze(-1) * vr_s.float() + mm32(s2_c, vc_s)).clamp_min(0.0).to(BF16)
-                        else:
-                            ms_o = torch.baddbmm(s['m_r'], s['m_c'], qc_o.transpose(-1, -2), beta=1.0, alpha=1.0)
-                            ms_n = torch.bmm(t_sc, ms_o)
-                            mc_n = torch.bmm(ms_n, qc_n)
-                            mr_n = torch.baddbmm(ms_n, mc_n, qc_n.transpose(-1, -2), beta=1.0, alpha=-1.0)
-                            vc_s = mm32(p_sc, s['v_c']).clamp_min(0.0).to(BF16)
-                            vr_s = mm32(p_sc, s['v_r']).clamp_min(0.0).to(BF16)
-                            vc_n = (mm32(vc_s, p_l.transpose(-1, -2)) + mm32(vr_s, r2_c)).clamp_min(0.0).to(BF16)
-                            vr_n = (vr_s.float() * d_res.unsqueeze(-2) + mm32(vc_s, s2_c.transpose(-1, -2))).clamp_min(0.0).to(BF16)
-
-                        s['m_c'].copy_(mc_n); s['m_r'].copy_(mr_n)
-                        s['v_c'].copy_(vc_n); s['v_r'].copy_(vr_n)
-                        s['q_ext'].copy_(q_ext_n); s['y_ext'].copy_(y_ext_n); s['q_s'].copy_(q_s_n)
+                        tr_fn = self._get_trans(gm, r_l, r_r, dev.type)
+                        tr_fn(s['m_c'], s['v_c'], s['m_r'], s['v_r'],
+                              s['q_ext'], s['y_ext'], s['q_s'],
+                              q_ext_n, y_ext_n, q_s_n)
         finally:
             if torch.cuda.is_available():
                 torch.backends.cuda.matmul.allow_tf32 = prev_tf32
@@ -1237,19 +1822,21 @@ def build_optimizer(model: ModernGPT, args: argparse.Namespace) -> SplitOpt:
             ns_steps=5, weight_decay=args.weight_decay, rms_scale=0.2, compile_kernels=compile_k,
         )
     elif args.optimizer == 'turbosoap':
-        if args.soap_mode == 'one_sided':
+        if args.soap_mode == 'one_sided' and args.soap_proc_freq <= 0:
             m_opt = TurboOneSidedSOAP(
                 mat_groups, lr=args.matrix_lr, betas=(args.beta1, args.beta2),
                 shampoo_beta=args.shampoo_beta, eps=1e-8, weight_decay=args.weight_decay,
                 qr_freq=args.soap_qr_freq, max_precond_dim=args.soap_max_precond_dim,
-                bcgs2_panels=8, qr_backend=args.soap_qr_backend, compile_kernels=compile_k,
+                bcgs2_panels=8, qr_backend=args.soap_qr_backend, v_policy=args.soap_v_policy,
+                compile_kernels=compile_k,
             )
         elif args.soap_mode == 'subspace_l':
             m_opt = SubspaceCoreResSOAP(
                 mat_groups, lr=args.matrix_lr, betas=(args.beta1, args.beta2),
                 shampoo_beta=args.shampoo_beta, eps=1e-8, weight_decay=args.weight_decay,
                 refresh_freq=args.soap_qr_freq, rank_large=args.soap_subspace_rank,
-                oversample=32, small_dim=args.soap_max_precond_dim, bcgs2_panels=8,
+                oversample=32, small_dim=args.soap_coreres_small_dim, bcgs2_panels=8,
+                qr_passes=args.soap_qr_passes, tf32_refresh=args.sf_tf32_refresh,
                 compile_kernels=compile_k,
             )
         else:
@@ -1257,7 +1844,10 @@ def build_optimizer(model: ModernGPT, args: argparse.Namespace) -> SplitOpt:
                 mat_groups, lr=args.matrix_lr, betas=(args.beta1, args.beta2),
                 shampoo_beta=args.shampoo_beta, eps=1e-8, weight_decay=args.weight_decay,
                 proc_freq=args.soap_proc_freq, qr_freq=args.soap_qr_freq, ns_freq=0,
-                panel_v_policy='structured', qr_v_policy='dense', qr_backend=args.soap_qr_backend,
+                polar_mode=args.soap_polar_mode, qr_passes=args.soap_qr_passes,
+                explorer_frac=args.soap_explorer_frac, tf32_z1=args.soap_tf32_z1,
+                panel_v_policy='structured', qr_v_policy=('permutation' if args.soap_v_policy == 'perm' else 'dense'),
+                qr_backend=args.soap_qr_backend,
                 bcgs2_panels=8, max_precond_dim=args.soap_max_precond_dim,
                 compile_kernels=compile_k, use_cudagraphs=False,
             )
@@ -1272,18 +1862,29 @@ def build_optimizer(model: ModernGPT, args: argparse.Namespace) -> SplitOpt:
         m_opt = WarmShampoo(
             mat_groups, lr=args.matrix_lr, betas=(args.beta1, args.beta2),
             shampoo_beta=args.shampoo_beta, eps=1e-8, weight_decay=args.weight_decay,
-            variant=args.shampoo_variant, refresh_freq=args.shampoo_refresh_freq,
+            variant=args.shampoo_variant, sandwich_mode=args.shampoo_sandwich,
+            refresh_freq=args.shampoo_refresh_freq,
             max_precond_dim=args.soap_max_precond_dim, bcgs2_panels=8,
+            compile_kernels=compile_k,
         )
     elif args.optimizer == 'spikeflat_kl':
+        eff_sandwich = (
+            ('dense' if args.sf_adam_sandwich else 'none')
+            if args.sf_sandwich_mode == 'auto'
+            else args.sf_sandwich_mode
+        )
         sf_kw = dict(
             lr=args.matrix_lr, betas=(args.beta1, args.beta2), shampoo_beta=args.shampoo_beta,
             eps=1e-8, weight_decay=args.weight_decay, refresh_freq=args.sf_refresh_freq,
             warmup_refresh_steps=15, rank_frac=args.sf_rank_frac, rank_cap=args.sf_rank_cap,
             oversample=args.sf_oversample, eps_rel=1e-3,
             rms_cap=(None if args.sf_rms_cap <= 0 else args.sf_rms_cap),
-            adam_sandwich=args.sf_adam_sandwich, split_fused='none',
-            qr_passes=args.sf_qr_passes, orth_tol=1e-2, compile_kernels=compile_k,
+            adam_sandwich=(eff_sandwich == 'dense'), sandwich_mode=eff_sandwich,
+            identity_whiteners=args.sf_identity_whiteners,
+            split_fused='none',
+            qr_passes=args.sf_qr_passes, orth_tol=1e-2, tf32_refresh=args.sf_tf32_refresh,
+            sketch_transport=args.sf_sketch_transport, use_ritz=args.sf_use_ritz,
+            compile_kernels=compile_k,
         )
         if args.sf_wide_rank_cap > 0:
             m_opt = WideCapSpikeFlatKL(
@@ -1352,6 +1953,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     ap.add_argument('--optimizer', choices=('adamw', 'muon', 'turbosoap', 'regular_soap', 'shampoo', 'spikeflat_kl'), required=True)
     ap.add_argument('--shampoo-variant', choices=('graft', 'kl'), default='graft')
+    ap.add_argument('--shampoo-sandwich', choices=('none', 'factored'), default='none')
     ap.add_argument('--shampoo-refresh-freq', type=int, default=5)
     ap.add_argument('--matrix-lr', type=float, required=True)
     ap.add_argument('--aux-lr', type=float, default=6e-4)
@@ -1366,18 +1968,28 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument('--soap-max-precond-dim', type=int, default=1536)
     ap.add_argument('--soap-qr-freq', type=int, default=10)
     ap.add_argument('--soap-proc-freq', type=int, default=0)
-    ap.add_argument('--soap-qr-backend', choices=('bcgs2', 'householder'), default='bcgs2')
-    ap.add_argument('--soap-v-policy', choices=('perm', 'overlap'), default='perm')
+    ap.add_argument('--soap-qr-backend', choices=('bcgs2', 'householder', 'tangent_ns1'), default='bcgs2')
+    ap.add_argument('--soap-v-policy', choices=('perm', 'overlap'), default='overlap')
     ap.add_argument('--soap-subspace-rank', type=int, default=384)
+    ap.add_argument('--soap-coreres-small-dim', type=int, default=0)
+    ap.add_argument('--soap-polar-mode', choices=('pe5', 'pe8', 'pe10', 'qdwh2_pe4', 'qdwh5', 'qdwh6'), default='pe8')
+    ap.add_argument('--soap-qr-passes', type=int, choices=(2, 3), default=3)
+    ap.add_argument('--soap-explorer-frac', type=float, default=0.0)
+    ap.add_argument('--soap-tf32-z1', action=argparse.BooleanOptionalAction, default=True)
 
     ap.add_argument('--sf-refresh-freq', type=int, default=2)
     ap.add_argument('--sf-rank-frac', type=float, default=0.25)
     ap.add_argument('--sf-rank-cap', type=int, default=384)
-    ap.add_argument('--sf-wide-rank-cap', type=int, default=256)
+    ap.add_argument('--sf-wide-rank-cap', type=int, default=0)
     ap.add_argument('--sf-oversample', type=int, default=32)
     ap.add_argument('--sf-qr-passes', type=int, choices=(2, 3), default=3)
+    ap.add_argument('--sf-tf32-refresh', action=argparse.BooleanOptionalAction, default=False)
+    ap.add_argument('--sf-sketch-transport', choices=('proj', 'nystrom'), default='proj')
+    ap.add_argument('--sf-use-ritz', action=argparse.BooleanOptionalAction, default=False)
     ap.add_argument('--sf-rms-cap', type=float, default=1.0)
     ap.add_argument('--sf-adam-sandwich', action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument('--sf-sandwich-mode', choices=('auto', 'dense', 'factored', 'none'), default='auto')
+    ap.add_argument('--sf-identity-whiteners', action=argparse.BooleanOptionalAction, default=False)
 
     ap.add_argument('--global-batch', type=int, default=128)
     ap.add_argument('--microbatch', type=int, default=8)
@@ -1394,6 +2006,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument('--resume', type=Path, default=None)
     ap.add_argument('--eval-only', action='store_true')
     ap.add_argument('--eval-sealed-test', action='store_true')
+    ap.add_argument('--eval-sealed-posthoc', action='store_true')
+    ap.add_argument('--sealed-eval-windows', type=int, default=4096)
     ap.add_argument('--device', type=str, default='cuda')
     return ap
 
@@ -1565,6 +2179,22 @@ def main(argv=None):
                 tok_b = (step * args.global_batch * args.seq_len) / 1e9
                 print(f'[{args.run_name}] step={step:5d}/{args.steps} ({tok_b:.3f}B tok) dev_ce={ce:.4f} elapsed={elapsed:.1f}s', flush=True)
 
+    train_wall_s = float(time.monotonic() - start_t)
+    if args.eval_sealed_posthoc:
+        sealed_ds = FineWebMemmap(args.data_dir / 'sealed_test.bin', args.seq_len, shuffle_seed=None)
+        s_ce, s_arr = evaluate_memmap(
+            raw_model, sealed_ds, args.sealed_eval_windows, args.microbatch, device, rank, world
+        )
+        if rank == 0:
+            args.out_dir.mkdir(parents=True, exist_ok=True)
+            np.savez_compressed(args.out_dir / f'{args.run_name}_sealed_test_docs.npz', ce=s_arr)
+            s_res = dict(
+                run_name=args.run_name, split='sealed_test', step=args.steps,
+                ce=s_ce, ppl=math.exp(s_ce), n_windows=len(s_arr),
+            )
+            (args.out_dir / f'{args.run_name}_sealed_test_eval.json').write_text(json.dumps(s_res, indent=2) + '\n')
+            print(f'EVAL [{args.run_name}/sealed_test] step={args.steps} ce={s_ce:.4f} ppl={math.exp(s_ce):.2f}', flush=True)
+
     if rank == 0:
         args.out_dir.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(args.out_dir / f'{args.run_name}_dev_docs.npz', **doc_map)
@@ -1582,6 +2212,21 @@ def main(argv=None):
         m_opt = opt.matrix
         fq_cut = int(round(args.steps * 0.75))
         fq_vals = [v['ce'] for v in validations if v['step'] >= fq_cut]
+        try:
+            git_sha = subprocess.run(
+                ['git', 'rev-parse', '--short', 'HEAD'],
+                cwd=Path(__file__).parent, capture_output=True, text=True, check=False,
+            ).stdout.strip()
+        except Exception:
+            git_sha = ''
+        eff_v_policy = (
+            args.soap_v_policy if args.optimizer == 'regular_soap'
+            else (
+                m_opt.v_policy if isinstance(m_opt, TurboOneSidedSOAP)
+                else ('structured' if (isinstance(m_opt, ProcrustesSOAP) and args.soap_proc_freq > 0) else 'overlap')
+            )
+        )
+        fb_causes = getattr(m_opt, 'proc_fallback_causes', None)
         summary = dict(
             run_name=args.run_name,
             optimizer=args.optimizer,
@@ -1591,19 +2236,33 @@ def main(argv=None):
             seed=args.seed,
             steps=args.steps,
             tokens_total=args.steps * args.global_batch * args.seq_len,
+            global_batch=args.global_batch,
+            microbatch=args.microbatch,
+            seq_len=args.seq_len,
             matrix_lr=args.matrix_lr,
             aux_lr=args.aux_lr,
             weight_decay=args.weight_decay,
+            betas=[args.beta1, args.beta2],
+            shampoo_beta=args.shampoo_beta,
+            warmup_steps=args.warmup_steps,
+            min_lr_ratio=args.min_lr_ratio,
             schedule=args.schedule,
             compile_model=bool(args.compile_model),
+            tf32_ordinary_matmul=(torch.get_float32_matmul_precision() != 'highest'),
+            git_sha=git_sha,
             soap_config=dict(
                 mode=args.soap_mode,
                 max_precond_dim=args.soap_max_precond_dim,
                 qr_freq=args.soap_qr_freq,
                 proc_freq=args.soap_proc_freq,
                 qr_backend=args.soap_qr_backend,
-                v_policy=args.soap_v_policy,
+                v_policy=eff_v_policy,
                 subspace_rank=args.soap_subspace_rank,
+                coreres_small_dim=args.soap_coreres_small_dim,
+                polar_mode=args.soap_polar_mode,
+                qr_passes=args.soap_qr_passes,
+                explorer_frac=args.soap_explorer_frac,
+                tf32_z1=bool(args.soap_tf32_z1),
             ),
             sf_config=dict(
                 refresh_freq=args.sf_refresh_freq,
@@ -1612,8 +2271,23 @@ def main(argv=None):
                 wide_rank_cap=args.sf_wide_rank_cap,
                 oversample=args.sf_oversample,
                 qr_passes=args.sf_qr_passes,
+                tf32_refresh=bool(args.sf_tf32_refresh),
+                sketch_transport=args.sf_sketch_transport,
+                use_ritz=bool(args.sf_use_ritz),
                 adam_sandwich=bool(args.sf_adam_sandwich),
+                sandwich_mode=(
+                    ('dense' if args.sf_adam_sandwich else 'none')
+                    if args.sf_sandwich_mode == 'auto'
+                    else args.sf_sandwich_mode
+                ),
+                identity_whiteners=bool(args.sf_identity_whiteners),
                 rms_cap=args.sf_rms_cap,
+            ),
+            shampoo_config=dict(
+                variant=args.shampoo_variant,
+                sandwich_mode=args.shampoo_sandwich,
+                refresh_freq=args.shampoo_refresh_freq,
+                max_precond_dim=args.soap_max_precond_dim,
             ),
             initial_parameters_sha256=init_hash,
             initial_gradient_sha256=g1_hash,
@@ -1630,9 +2304,10 @@ def main(argv=None):
                 proc=int(getattr(m_opt, 'proc_fallbacks', 0)),
                 qr=int(getattr(m_opt, 'qr_fallbacks', 0)),
                 refresh=int(getattr(m_opt, 'refresh_fallbacks', 0)),
+                fallback_causes=(dict(fb_causes) if fb_causes is not None else None),
             ),
             graph_breaks=int(sum(counters['graph_break'].values())),
-            wall_s=float(time.monotonic() - start_t),
+            wall_s=train_wall_s,
         )
         (args.out_dir / f'{args.run_name}_summary.json').write_text(json.dumps(summary, indent=2) + '\n')
         print(

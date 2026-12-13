@@ -545,3 +545,208 @@ def test_cuda_forced_lane_fallback_inside_cudagraph():
     assert _exact_spec_gram(s['ql']) < 0.01
     for p in params:
         assert torch.isfinite(p).all()
+
+
+def test_one_sided_structured_transport_parity_and_mass_conservation():
+    from procrustes_soap import (
+        _transport_moment_one_sided,
+        _transport_variance_one_sided,
+        transport_moment_structured_one_sided,
+        transport_variance_structured_one_sided,
+    )
+    torch.manual_seed(17)
+    for side, (b, m_d, n_d, dim_q, k) in (('left', (2, 16, 24, 16, 4)), ('right', (2, 24, 16, 16, 4))):
+        a = torch.randn(b, dim_q, dim_q, dtype=FP32)
+        cov = torch.bmm(a, a.transpose(-1, -2)) + 0.05 * torch.eye(dim_q).unsqueeze(0)
+        q_old = torch.linalg.qr(torch.randn(b, dim_q, dim_q, dtype=FP32)).Q.to(BF16)
+        m_t = torch.randn(b, m_d, n_d, dtype=BF16)
+        v_t = torch.rand(b, m_d, n_d, dtype=BF16) + 0.1
+        sc = v_t.float().sum(-1 if side == 'left' else -2)
+        q_new, _, ok, fac = procrustes_panel_guarded(cov, q_old, sc, k, BF16, BF16)
+        assert bool(ok.all())
+
+        mn_dense = _transport_moment_one_sided(m_t, q_old, q_new, side, BF16)
+        mn_struct = transport_moment_structured_one_sided(m_t, fac, side, BF16)
+        torch.testing.assert_close(mn_struct.float(), mn_dense.float(), atol=5e-2, rtol=5e-2)
+
+        vn_dense = _transport_variance_one_sided(v_t, q_old, q_new, side, BF16)
+        vn_struct = transport_variance_structured_one_sided(v_t, fac, side, BF16)
+        torch.testing.assert_close(vn_struct.float(), vn_dense.float(), atol=5e-2, rtol=5e-2)
+        # Doubly-stochastic variance conservation
+        torch.testing.assert_close(vn_struct.float().sum(dim=(-2, -1)), v_t.float().sum(dim=(-2, -1)), atol=1e-1, rtol=2e-2)
+
+
+def test_one_sided_procrustes_explorer_checkpoint_and_fallback_causes():
+    torch.manual_seed(99)
+    # 2x left (16x32) and 2x right (32x16) groups via max_precond_dim=16
+    p_a = [
+        torch.nn.Parameter(torch.randn(16, 32)),
+        torch.nn.Parameter(torch.randn(16, 32)),
+        torch.nn.Parameter(torch.randn(32, 16)),
+        torch.nn.Parameter(torch.randn(32, 16)),
+    ]
+    cfg = dict(
+        lr=1e-3, proc_freq=2, qr_freq=6, panel_frac=0.25, explorer_frac=0.25,
+        max_precond_dim=16, panel_v_policy='structured', qr_v_policy='dense',
+        qr_backend='householder', compile_kernels=False, use_cudagraphs=False,
+    )
+    opt_a = ProcrustesSOAP(p_a, **cfg)
+    assert [g['precond_mode'] for g in opt_a.param_groups] == ['left', 'right']
+
+    for _ in range(4):
+        for p in p_a:
+            p.grad = torch.randn_like(p)
+        opt_a.step()
+
+    # Verify exact checkpoint round-trip including explorer offsets
+    p_b = [torch.nn.Parameter(p.detach().clone()) for p in p_a]
+    opt_b = ProcrustesSOAP(p_b, **cfg)
+    opt_b.load_state_dict(copy.deepcopy(opt_a.state_dict()))
+    for _ in range(4):
+        grads = [torch.randn_like(p) for p in p_a]
+        for pa, pb, g in zip(p_a, p_b, grads):
+            pa.grad = g.clone()
+            pb.grad = g.clone()
+        opt_a.step()
+        opt_b.step()
+    for pa, pb in zip(p_a, p_b):
+        torch.testing.assert_close(pa, pb, atol=0, rtol=0)
+    assert opt_a.proc_fallbacks == 0 and sum(opt_a.proc_fallback_causes.values()) == 0
+
+    # Inject a known zero-diag indefinite failure on lane 1 right before proc step (age=8)
+    s_l = opt_a.state[p_a[0]]
+    c_indef = torch.eye(16, dtype=FP32)
+    c_indef[0, 0] = 0.0; c_indef[0, 8] = 0.5; c_indef[8, 0] = 0.5; c_indef[8, 8] = 0.0
+    s_l['c'][1].copy_(c_indef)
+    s_l['q'][1].copy_(torch.eye(16, dtype=BF16))
+    s_l['v'][1].copy_(torch.linspace(16.0, 1.0, 16, dtype=BF16).unsqueeze(1).expand(16, 32))
+    p_a[0].grad = torch.randn_like(p_a[0])
+    p_a[1].grad = torch.zeros_like(p_a[1])
+    p_a[2].grad = torch.randn_like(p_a[2])
+    p_a[3].grad = torch.randn_like(p_a[3])
+    opt_a.step()  # age=8 -> proc
+    assert opt_a.proc_fallbacks >= 1
+    assert sum(opt_a.proc_fallback_causes.values()) == opt_a.proc_fallbacks
+    assert _exact_spec_gram(s_l['q']) < 0.02
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA required')
+def test_cuda_one_sided_procrustes_compiled_vs_eager_parity():
+    torch._dynamo.reset()
+    torch.manual_seed(206)
+    torch.cuda.manual_seed_all(206)
+    dev = torch.device('cuda')
+    p_c = [
+        torch.nn.Parameter(torch.randn(64, 128, device=dev)),
+        torch.nn.Parameter(torch.randn(64, 128, device=dev)),
+        torch.nn.Parameter(torch.randn(128, 64, device=dev)),
+        torch.nn.Parameter(torch.randn(128, 64, device=dev)),
+    ]
+    p_e = [torch.nn.Parameter(p.detach().clone()) for p in p_c]
+    cfg = dict(
+        lr=1e-3, proc_freq=2, qr_freq=6, panel_frac=0.25, explorer_frac=0.25,
+        max_precond_dim=64, panel_v_policy='structured', qr_v_policy='dense',
+        qr_backend='bcgs2', bcgs2_panels=4, use_cudagraphs=False,
+    )
+    opt_c = ProcrustesSOAP(p_c, compile_kernels=True, **cfg)
+    opt_e = ProcrustesSOAP(p_e, compile_kernels=False, **cfg)
+    for _ in range(8):
+        grads = [torch.randn_like(p) for p in p_c]
+        for pc, pe, g in zip(p_c, p_e, grads):
+            pc.grad = g.clone()
+            pe.grad = g.clone()
+        opt_c.step()
+        opt_e.step()
+    assert opt_c.proc_fallbacks == 0 and opt_c.qr_fallbacks == 0
+    for pc, pe in zip(p_c, p_e):
+        assert torch.isfinite(pc).all()
+        torch.testing.assert_close(pc, pe, atol=2e-3, rtol=2e-3)
+
+
+def test_polar_pe8_across_spectrum():
+    """Verify trimmed PE8 polar solver achieves <1e-3 down to 1e-4, handles k=256 inf-norm, rejects 0, and guards PD-killer."""
+    from procrustes_soap import polar_pe8_guarded
+    for s in (1.0, 0.5, 1e-2, 1e-4, 0.0):
+        m = torch.diag(torch.tensor([1.0, s], dtype=FP32)).unsqueeze(0)
+        _, ok, err = polar_pe8_guarded(m)
+        if s > 0.0:
+            assert bool(ok) and float(err) < 1e-3, f'pe8 failed at s={s}: ok={ok}, err={err}'
+        else:
+            assert not bool(ok), 'pe8 failed to reject singular matrix'
+    torch.manual_seed(0)
+    u, _ = torch.linalg.qr(torch.randn(2, 256, 256))
+    v, _ = torch.linalg.qr(torch.randn(2, 256, 256))
+    sv = torch.cat([torch.linspace(0.92, 1.0, 240), torch.logspace(-3.5, -0.05, 16)])
+    m256 = u @ torch.diag_embed(sv.expand(2, -1)) @ v.transpose(-1, -2)
+    _, ok256, err256 = polar_pe8_guarded(m256)
+    assert bool(ok256.all()) and float(err256.max()) < 1e-3
+    n, k = 16, 8
+    c_pd = torch.eye(n, dtype=FP32)
+    c_pd[0, 0] = 1e-18; c_pd[0, 8] = 1e-9; c_pd[8, 0] = 1e-9; c_pd[8, 8] = 2.0
+    q = torch.eye(n, dtype=BF16).unsqueeze(0)
+    scores = torch.linspace(16.0, 1.0, n).unsqueeze(0)
+    qn, _, ok, _ = procrustes_panel_guarded(
+        c_pd.unsqueeze(0), q, scores, k, BF16, BF16, qr_passes=2, polar_mode='pe8'
+    )
+    assert not bool(ok) and torch.equal(qn, q)
+
+
+def test_polar_pe5_and_consolidated_sync_multi_group():
+    """Verify PE5 polar solver on [1e-2, 1], singular rejection, and consolidated guard sync across 1s+2s groups."""
+    from procrustes_soap import polar_pe5_guarded
+    for s in (1.0, 0.5, 0.1, 1e-2, 0.0):
+        m = torch.diag(torch.tensor([1.0, s], dtype=FP32)).unsqueeze(0)
+        _, ok, err = polar_pe5_guarded(m)
+        if s > 0.0:
+            assert bool(ok) and float(err) < 1e-4, f'pe5 failed at s={s}: ok={ok}, err={err}'
+        else:
+            assert not bool(ok), 'pe5 failed to reject singular matrix'
+
+    dev = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    torch.manual_seed(206)
+    params = [
+        torch.nn.Parameter(torch.randn(64, 64, device=dev)),
+        torch.nn.Parameter(torch.randn(64, 64, device=dev)),
+        torch.nn.Parameter(torch.randn(64, 128, device=dev)),
+        torch.nn.Parameter(torch.randn(128, 64, device=dev)),
+    ]
+    opt = ProcrustesSOAP(
+        params, lr=1e-3, proc_freq=2, qr_freq=4, panel_frac=0.25,
+        polar_mode='pe5', tf32_z1=False, max_precond_dim=64,
+        qr_backend='bcgs2', bcgs2_panels=4, compile_kernels=(dev.type == 'cuda'),
+        use_cudagraphs=False,
+    )
+    from torch._dynamo.utils import counters
+    counters.clear()
+    for step in range(6):
+        for i, p in enumerate(params):
+            p.grad = torch.zeros_like(p) if (step == 2 and i == 1) else (torch.randn_like(p) * 0.05)
+        # Inject an adversarial PD-killer covariance on lane 1 right before step 2 (age=2 -> proc refresh)
+        if step == 2:
+            s_sq = opt.state[params[0]]
+            s_sq['ql'][1].copy_(torch.eye(64, device=dev, dtype=BF16))
+            s_sq['v'][1].zero_()
+            s_sq['v'][1][0, 0] = 1e3
+            s_sq['cl'][1].zero_()
+            s_sq['cl'][1].fill_diagonal_(1.0)
+            s_sq['cl'][1][0, 0] = 0.0
+            s_sq['cl'][1][0, 20] = 0.5
+            s_sq['cl'][1][20, 0] = 0.5
+            s_sq['cl'][1][20, 20] = 0.0
+        opt.step()
+    assert sum(counters['graph_break'].values()) == 0
+    assert opt.proc_fallbacks >= 1
+    for p in params:
+        assert torch.isfinite(p).all()
+    saved = copy.deepcopy(opt.state_dict())
+    assert saved['procrustes_soap_meta']['tf32_z1'] is False
+    p_bad = [torch.nn.Parameter(p.detach().clone()) for p in params]
+    opt_bad = ProcrustesSOAP(
+        p_bad, lr=1e-3, proc_freq=2, qr_freq=4, panel_frac=0.25,
+        polar_mode='pe5', tf32_z1=True, max_precond_dim=64,
+        qr_backend='bcgs2', bcgs2_panels=4, compile_kernels=False, use_cudagraphs=False,
+    )
+    with pytest.raises(ValueError, match='tf32_z1'):
+        opt_bad.load_state_dict(saved)
+
+
