@@ -1,0 +1,14 @@
+/venv/main/lib/python3.12/site-packages/torch/_dynamo/utils.py:3895: UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /pytorch/aten/src/ATen/native/layer_norm.cpp:344.)
+  return node.target(*args, **kwargs)  # type: ignore[operator]
+[procrustes_2side_pe8_p3] params=416,974,080 init=cbcb405ff7 g1=6598c8f359 val0=11.0952
+[procrustes_2side_pe8_p3] step=  500/4000 (0.066B tok) dev_ce=4.0011 elapsed=1357.3s
+[procrustes_2side_pe8_p3] step= 1000/4000 (0.131B tok) dev_ce=3.6857 elapsed=2688.7s
+[procrustes_2side_pe8_p3] step= 1500/4000 (0.197B tok) dev_ce=3.5297 elapsed=4020.2s
+[procrustes_2side_pe8_p3] step= 2000/4000 (0.262B tok) dev_ce=3.4168 elapsed=5351.6s
+[procrustes_2side_pe8_p3] step= 2500/4000 (0.328B tok) dev_ce=3.3280 elapsed=6682.8s
+[procrustes_2side_pe8_p3] step= 3000/4000 (0.393B tok) dev_ce=3.2590 elapsed=8013.8s
+[procrustes_2side_pe8_p3] step= 3400/4000 (0.446B tok) dev_ce=3.2190 elapsed=9080.3s
+[procrustes_2side_pe8_p3] step= 3500/4000 (0.459B tok) dev_ce=3.2107 elapsed=9353.2s
+[procrustes_2side_pe8_p3] step= 3700/4000 (0.485B tok) dev_ce=3.1977 elapsed=9890.8s
+[procrustes_2side_pe8_p3] step= 4000/4000 (0.524B tok) dev_ce=3.1826 elapsed=10692.7s
+DONE [procrustes_2side_pe8_p3] dev_ce=3.1826 fq=3.2138 mat=6534MB opt=95.9ms step=2645.5ms peak=18.41GiB gb=0 wall=10693s

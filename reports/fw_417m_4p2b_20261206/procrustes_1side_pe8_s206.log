@@ -1,0 +1,27 @@
+W1211 23:11:45.314000 1175111 site-packages/torch/distributed/run.py:851] 
+W1211 23:11:45.314000 1175111 site-packages/torch/distributed/run.py:851] *****************************************
+W1211 23:11:45.314000 1175111 site-packages/torch/distributed/run.py:851] Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+W1211 23:11:45.314000 1175111 site-packages/torch/distributed/run.py:851] *****************************************
+/venv/main/lib/python3.12/site-packages/torch/_dynamo/utils.py:3895: UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /pytorch/aten/src/ATen/native/layer_norm.cpp:344.)
+  return node.target(*args, **kwargs)  # type: ignore[operator]
+/venv/main/lib/python3.12/site-packages/torch/_dynamo/utils.py:3895: UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /pytorch/aten/src/ATen/native/layer_norm.cpp:344.)
+  return node.target(*args, **kwargs)  # type: ignore[operator]
+[procrustes_1side_pe8_s206] params=416,974,080 init=cbcb405ff7 g1=3bd23447a1 val0=11.0952
+/venv/main/lib/python3.12/site-packages/torch/_inductor/lowering.py:1960: FutureWarning: `torch._prims_common.check` is deprecated and will be removed in the future. Please use `torch._check*` functions instead.
+  check(
+/venv/main/lib/python3.12/site-packages/torch/_inductor/lowering.py:1960: FutureWarning: `torch._prims_common.check` is deprecated and will be removed in the future. Please use `torch._check*` functions instead.
+  check(
+/venv/main/lib/python3.12/site-packages/torch/_inductor/lowering.py:1960: FutureWarning: `torch._prims_common.check` is deprecated and will be removed in the future. Please use `torch._check*` functions instead.
+  check(
+[procrustes_1side_pe8_s206] step= 4000/32000 (0.524B tok) dev_ce=3.2999 elapsed=7086.6s
+[procrustes_1side_pe8_s206] step= 8000/32000 (1.049B tok) dev_ce=3.1556 elapsed=13980.3s
+[procrustes_1side_pe8_s206] step=12000/32000 (1.573B tok) dev_ce=3.0704 elapsed=20858.5s
+[procrustes_1side_pe8_s206] step=16000/32000 (2.097B tok) dev_ce=3.0038 elapsed=27740.4s
+[procrustes_1side_pe8_s206] step=20000/32000 (2.621B tok) dev_ce=2.9411 elapsed=34631.1s
+[procrustes_1side_pe8_s206] step=24000/32000 (3.146B tok) dev_ce=2.8837 elapsed=41524.3s
+[procrustes_1side_pe8_s206] step=27200/32000 (3.565B tok) dev_ce=2.8457 elapsed=47035.7s
+[procrustes_1side_pe8_s206] step=28000/32000 (3.670B tok) dev_ce=2.8386 elapsed=48412.1s
+[procrustes_1side_pe8_s206] step=29600/32000 (3.880B tok) dev_ce=2.8243 elapsed=51166.6s
+[procrustes_1side_pe8_s206] step=32000/32000 (4.194B tok) dev_ce=2.8112 elapsed=55512.4s
+EVAL [procrustes_1side_pe8_s206/sealed_test] step=32000 ce=2.7782 ppl=16.09
+DONE [procrustes_1side_pe8_s206] dev_ce=2.8112 fq=2.8407 mat=3078MB opt=41.1ms step=1728.6ms peak=16.87GiB gb=0 wall=55512s

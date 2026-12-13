@@ -1,0 +1,8 @@
+{
+  "run_name": "procrustes_1side_pe8_s206",
+  "split": "sealed_test",
+  "step": 32000,
+  "ce": 2.7781906127929688,
+  "ppl": 16.08988176771421,
+  "n_windows": 4096
+}

@@ -1,0 +1,14 @@
+/venv/main/lib/python3.12/site-packages/torch/_dynamo/utils.py:3895: UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /pytorch/aten/src/ATen/native/layer_norm.cpp:344.)
+  return node.target(*args, **kwargs)  # type: ignore[operator]
+[turbo_1side_tangent_ns1_f2] params=416,974,080 init=cbcb405ff7 g1=6598c8f359 val0=11.0952
+[turbo_1side_tangent_ns1_f2] step=  500/4000 (0.066B tok) dev_ce=4.0584 elapsed=1373.2s
+[turbo_1side_tangent_ns1_f2] step= 1000/4000 (0.131B tok) dev_ce=3.7078 elapsed=2730.1s
+[turbo_1side_tangent_ns1_f2] step= 1500/4000 (0.197B tok) dev_ce=3.5504 elapsed=4084.9s
+[turbo_1side_tangent_ns1_f2] step= 2000/4000 (0.262B tok) dev_ce=3.4398 elapsed=5439.8s
+[turbo_1side_tangent_ns1_f2] step= 2500/4000 (0.328B tok) dev_ce=3.3520 elapsed=6794.6s
+[turbo_1side_tangent_ns1_f2] step= 3000/4000 (0.393B tok) dev_ce=3.2849 elapsed=8149.4s
+[turbo_1side_tangent_ns1_f2] step= 3400/4000 (0.446B tok) dev_ce=3.2453 elapsed=9234.1s
+[turbo_1side_tangent_ns1_f2] step= 3500/4000 (0.459B tok) dev_ce=3.2376 elapsed=9511.6s
+[turbo_1side_tangent_ns1_f2] step= 3700/4000 (0.485B tok) dev_ce=3.2247 elapsed=10058.7s
+[turbo_1side_tangent_ns1_f2] step= 4000/4000 (0.524B tok) dev_ce=3.2102 elapsed=10874.7s
+DONE [turbo_1side_tangent_ns1_f2] dev_ce=3.2102 fq=3.2405 mat=3078MB opt=117.2ms step=2692.8ms peak=15.04GiB gb=0 wall=10875s

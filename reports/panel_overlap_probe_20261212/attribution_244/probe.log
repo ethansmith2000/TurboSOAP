@@ -1,0 +1,10 @@
+gpu-claim: claude/panel_overlap_probe_attr holds GPU 0
+/venv/main/lib/python3.12/site-packages/torch/_dynamo/utils.py:3895: UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /pytorch/aten/src/ATen/native/layer_norm.cpp:344.)
+  return node.target(*args, **kwargs)  # type: ignore[operator]
+[probe124m_attr244_s206] params=123,552,768 init=c9d2071c77 g1=f3b60f0492 val0=10.9875
+[probe124m_attr244_s206] step=  183/244 (0.024B tok) dev_ce=5.1686 elapsed=246.8s
+[probe124m_attr244_s206] step=  207/244 (0.027B tok) dev_ce=5.0367 elapsed=279.7s
+[probe124m_attr244_s206] step=  226/244 (0.030B tok) dev_ce=4.9102 elapsed=307.6s
+[probe124m_attr244_s206] step=  244/244 (0.032B tok) dev_ce=4.7781 elapsed=334.4s
+DONE [probe124m_attr244_s206] dev_ce=4.7781 fq=4.9734 mat=770MB opt=83.9ms step=1231.8ms peak=6.78GiB gb=0 wall=334s
+PROBE wrote reports/panel_overlap_probe_20261212/attribution_244/panel_overlap_sv_summary.json (80 batched refresh records)

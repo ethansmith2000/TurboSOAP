@@ -1,0 +1,16 @@
+/venv/main/lib/python3.12/site-packages/torch/_dynamo/utils.py:3895: UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /pytorch/aten/src/ATen/native/layer_norm.cpp:344.)
+  return node.target(*args, **kwargs)  # type: ignore[operator]
+[procrustes_2side_pe8_fp32z1] params=416,974,080 init=cbcb405ff7 g1=6598c8f359 val0=11.0952
+/venv/main/lib/python3.12/site-packages/torch/_inductor/compile_fx.py:322: UserWarning: TensorFloat32 tensor cores for float32 matrix multiplication available but not enabled. Consider setting `torch.set_float32_matmul_precision('high')` for better performance.
+  warnings.warn(
+[procrustes_2side_pe8_fp32z1] step=  500/4000 (0.066B tok) dev_ce=4.0059 elapsed=1362.3s
+[procrustes_2side_pe8_fp32z1] step= 1000/4000 (0.131B tok) dev_ce=3.6859 elapsed=2697.0s
+[procrustes_2side_pe8_fp32z1] step= 1500/4000 (0.197B tok) dev_ce=3.5275 elapsed=4031.5s
+[procrustes_2side_pe8_fp32z1] step= 2000/4000 (0.262B tok) dev_ce=3.4179 elapsed=5365.7s
+[procrustes_2side_pe8_fp32z1] step= 2500/4000 (0.328B tok) dev_ce=3.3288 elapsed=6699.6s
+[procrustes_2side_pe8_fp32z1] step= 3000/4000 (0.393B tok) dev_ce=3.2597 elapsed=8033.4s
+[procrustes_2side_pe8_fp32z1] step= 3400/4000 (0.446B tok) dev_ce=3.2185 elapsed=9102.1s
+[procrustes_2side_pe8_fp32z1] step= 3500/4000 (0.459B tok) dev_ce=3.2104 elapsed=9375.7s
+[procrustes_2side_pe8_fp32z1] step= 3700/4000 (0.485B tok) dev_ce=3.1970 elapsed=9914.3s
+[procrustes_2side_pe8_fp32z1] step= 4000/4000 (0.524B tok) dev_ce=3.1817 elapsed=10718.1s
+DONE [procrustes_2side_pe8_fp32z1] dev_ce=3.1817 fq=3.2135 mat=6534MB opt=94.4ms step=2651.3ms peak=18.41GiB gb=0 wall=10718s

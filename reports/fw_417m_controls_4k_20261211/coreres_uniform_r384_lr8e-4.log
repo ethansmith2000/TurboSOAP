@@ -1,0 +1,14 @@
+/venv/main/lib/python3.12/site-packages/torch/_dynamo/utils.py:3895: UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /pytorch/aten/src/ATen/native/layer_norm.cpp:344.)
+  return node.target(*args, **kwargs)  # type: ignore[operator]
+[coreres_uniform_r384_lr8e-4] params=416,974,080 init=cbcb405ff7 g1=6598c8f359 val0=11.0952
+[coreres_uniform_r384_lr8e-4] step=  500/4000 (0.066B tok) dev_ce=4.1743 elapsed=1319.7s
+[coreres_uniform_r384_lr8e-4] step= 1000/4000 (0.131B tok) dev_ce=3.7753 elapsed=2613.5s
+[coreres_uniform_r384_lr8e-4] step= 1500/4000 (0.197B tok) dev_ce=3.5983 elapsed=3907.4s
+[coreres_uniform_r384_lr8e-4] step= 2000/4000 (0.262B tok) dev_ce=3.4834 elapsed=5201.2s
+[coreres_uniform_r384_lr8e-4] step= 2500/4000 (0.328B tok) dev_ce=3.3949 elapsed=6494.6s
+[coreres_uniform_r384_lr8e-4] step= 3000/4000 (0.393B tok) dev_ce=3.3262 elapsed=7788.0s
+[coreres_uniform_r384_lr8e-4] step= 3400/4000 (0.446B tok) dev_ce=3.2876 elapsed=8824.2s
+[coreres_uniform_r384_lr8e-4] step= 3500/4000 (0.459B tok) dev_ce=3.2804 elapsed=9089.6s
+[coreres_uniform_r384_lr8e-4] step= 3700/4000 (0.485B tok) dev_ce=3.2685 elapsed=9612.0s
+[coreres_uniform_r384_lr8e-4] step= 4000/4000 (0.524B tok) dev_ce=3.2541 elapsed=10391.2s
+DONE [coreres_uniform_r384_lr8e-4] dev_ce=3.2541 fq=3.2834 mat=2177MB opt=39.1ms step=2570.3ms peak=14.16GiB gb=0 wall=10391s

@@ -1,0 +1,18 @@
+gpu-claim: claude/panel_overlap_probe holds GPU 0
+/venv/main/lib/python3.12/site-packages/torch/_dynamo/utils.py:3895: UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /pytorch/aten/src/ATen/native/layer_norm.cpp:344.)
+  return node.target(*args, **kwargs)  # type: ignore[operator]
+[probe124m_proc_p10q50_pe8_s206] params=123,552,768 init=c9d2071c77 g1=f3b60f0492 val0=10.9875
+/venv/main/lib/python3.12/site-packages/torch/_inductor/compile_fx.py:322: UserWarning: TensorFloat32 tensor cores for float32 matrix multiplication available but not enabled. Consider setting `torch.set_float32_matmul_precision('high')` for better performance.
+  warnings.warn(
+/venv/main/lib/python3.12/site-packages/torch/_inductor/lowering.py:1960: FutureWarning: `torch._prims_common.check` is deprecated and will be removed in the future. Please use `torch._check*` functions instead.
+  check(
+/venv/main/lib/python3.12/site-packages/torch/_inductor/lowering.py:1960: FutureWarning: `torch._prims_common.check` is deprecated and will be removed in the future. Please use `torch._check*` functions instead.
+  check(
+/venv/main/lib/python3.12/site-packages/torch/_inductor/lowering.py:1960: FutureWarning: `torch._prims_common.check` is deprecated and will be removed in the future. Please use `torch._check*` functions instead.
+  check(
+[probe124m_proc_p10q50_pe8_s206] step=  750/1000 (0.098B tok) dev_ce=3.9161 elapsed=971.8s
+[probe124m_proc_p10q50_pe8_s206] step=  850/1000 (0.111B tok) dev_ce=3.8619 elapsed=1098.3s
+[probe124m_proc_p10q50_pe8_s206] step=  925/1000 (0.121B tok) dev_ce=3.8341 elapsed=1193.0s
+[probe124m_proc_p10q50_pe8_s206] step= 1000/1000 (0.131B tok) dev_ce=3.8025 elapsed=1288.1s
+DONE [probe124m_proc_p10q50_pe8_s206] dev_ce=3.8025 fq=3.8537 mat=770MB opt=62.4ms step=1222.2ms peak=6.78GiB gb=0 wall=1288s
+PROBE wrote reports/panel_overlap_probe_20261212/panel_overlap_sv_summary.json (320 batched refresh records)

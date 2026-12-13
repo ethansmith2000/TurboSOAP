@@ -1,0 +1,8 @@
+{
+  "run_name": "shampoo_kl_1side_w200_s207",
+  "split": "sealed_test",
+  "step": 16800,
+  "ce": 3.0388903617858887,
+  "ppl": 20.88205884384596,
+  "n_windows": 4096
+}

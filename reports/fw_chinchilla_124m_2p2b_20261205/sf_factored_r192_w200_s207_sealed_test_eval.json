@@ -1,0 +1,8 @@
+{
+  "run_name": "sf_factored_r192_w200_s207",
+  "split": "sealed_test",
+  "step": 16800,
+  "ce": 3.0470921993255615,
+  "ppl": 21.054034391661894,
+  "n_windows": 4096
+}

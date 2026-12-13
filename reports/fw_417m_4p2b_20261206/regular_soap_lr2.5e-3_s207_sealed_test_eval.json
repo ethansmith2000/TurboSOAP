@@ -1,0 +1,8 @@
+{
+  "run_name": "regular_soap_lr2.5e-3_s207",
+  "split": "sealed_test",
+  "step": 32000,
+  "ce": 2.7775256633758545,
+  "ppl": 16.079186366555803,
+  "n_windows": 4096
+}

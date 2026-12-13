@@ -1,0 +1,17 @@
+/venv/main/lib/python3.12/site-packages/torch/_dynamo/utils.py:3895: UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /pytorch/aten/src/ATen/native/layer_norm.cpp:344.)
+  return node.target(*args, **kwargs)  # type: ignore[operator]
+[sf_factored_r192_s206] params=123,552,768 init=c9d2071c77 g1=f3b60f0492 val0=10.9875
+[sf_factored_r192_s206] step= 2000/16800 (0.262B tok) dev_ce=3.5926 elapsed=2085.7s
+[sf_factored_r192_s206] step= 4000/16800 (0.524B tok) dev_ce=3.4249 elapsed=4155.4s
+[sf_factored_r192_s206] step= 6000/16800 (0.786B tok) dev_ce=3.3409 elapsed=6224.6s
+[sf_factored_r192_s206] step= 8000/16800 (1.049B tok) dev_ce=3.2742 elapsed=8293.7s
+[sf_factored_r192_s206] step=10000/16800 (1.311B tok) dev_ce=3.2152 elapsed=10362.9s
+[sf_factored_r192_s206] step=12000/16800 (1.573B tok) dev_ce=3.1621 elapsed=12432.1s
+[sf_factored_r192_s206] step=12600/16800 (1.652B tok) dev_ce=3.1467 elapsed=13055.7s
+[sf_factored_r192_s206] step=14000/16800 (1.835B tok) dev_ce=3.1169 elapsed=14505.3s
+[sf_factored_r192_s206] step=14280/16800 (1.872B tok) dev_ce=3.1118 elapsed=14798.5s
+[sf_factored_r192_s206] step=15540/16800 (2.037B tok) dev_ce=3.0918 elapsed=16103.8s
+[sf_factored_r192_s206] step=16000/16800 (2.097B tok) dev_ce=3.0872 elapsed=16582.8s
+[sf_factored_r192_s206] step=16800/16800 (2.202B tok) dev_ce=3.0808 elapsed=17412.8s
+EVAL [sf_factored_r192_s206/sealed_test] step=16800 ce=3.0479 ppl=21.07
+DONE [sf_factored_r192_s206] dev_ce=3.0808 fq=3.1059 mat=387MB opt=19.3ms step=1032.7ms peak=6.41GiB gb=0 wall=17413s

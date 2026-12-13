@@ -1,0 +1,8 @@
+{
+  "run_name": "sf_factored_r256_s206",
+  "split": "sealed_test",
+  "step": 32000,
+  "ce": 2.7835490703582764,
+  "ppl": 16.17633012447327,
+  "n_windows": 4096
+}

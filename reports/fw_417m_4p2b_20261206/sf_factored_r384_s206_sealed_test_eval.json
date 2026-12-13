@@ -1,0 +1,8 @@
+{
+  "run_name": "sf_factored_r384_s206",
+  "split": "sealed_test",
+  "step": 32000,
+  "ce": 2.7795894145965576,
+  "ppl": 16.112404071797858,
+  "n_windows": 4096
+}

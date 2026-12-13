@@ -1,0 +1,14 @@
+/venv/main/lib/python3.12/site-packages/torch/_dynamo/utils.py:3895: UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /pytorch/aten/src/ATen/native/layer_norm.cpp:344.)
+  return node.target(*args, **kwargs)  # type: ignore[operator]
+[shampoo_2side_graft] params=416,974,080 init=cbcb405ff7 g1=6598c8f359 val0=11.0952
+[shampoo_2side_graft] step=  500/4000 (0.066B tok) dev_ce=4.0187 elapsed=1502.5s
+[shampoo_2side_graft] step= 1000/4000 (0.131B tok) dev_ce=3.7042 elapsed=2970.9s
+[shampoo_2side_graft] step= 1500/4000 (0.197B tok) dev_ce=3.5478 elapsed=4439.3s
+[shampoo_2side_graft] step= 2000/4000 (0.262B tok) dev_ce=3.4377 elapsed=5907.9s
+[shampoo_2side_graft] step= 2500/4000 (0.328B tok) dev_ce=3.3494 elapsed=7376.6s
+[shampoo_2side_graft] step= 3000/4000 (0.393B tok) dev_ce=3.2810 elapsed=8845.5s
+[shampoo_2side_graft] step= 3400/4000 (0.446B tok) dev_ce=3.2405 elapsed=10022.0s
+[shampoo_2side_graft] step= 3500/4000 (0.459B tok) dev_ce=3.2335 elapsed=10322.7s
+[shampoo_2side_graft] step= 3700/4000 (0.485B tok) dev_ce=3.2200 elapsed=10915.0s
+[shampoo_2side_graft] step= 4000/4000 (0.524B tok) dev_ce=3.2053 elapsed=11799.2s
+DONE [shampoo_2side_graft] dev_ce=3.2053 fq=3.2361 mat=8280MB opt=354.6ms step=2920.0ms peak=23.09GiB gb=0 wall=11799s

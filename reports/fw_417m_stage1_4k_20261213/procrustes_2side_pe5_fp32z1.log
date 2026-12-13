@@ -1,0 +1,20 @@
+/venv/main/lib/python3.12/site-packages/torch/_dynamo/utils.py:3895: UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /pytorch/aten/src/ATen/native/layer_norm.cpp:344.)
+  return node.target(*args, **kwargs)  # type: ignore[operator]
+[procrustes_2side_pe5_fp32z1] params=416,974,080 init=cbcb405ff7 g1=6598c8f359 val0=11.0952
+/venv/main/lib/python3.12/site-packages/torch/_inductor/compile_fx.py:322: UserWarning: TensorFloat32 tensor cores for float32 matrix multiplication available but not enabled. Consider setting `torch.set_float32_matmul_precision('high')` for better performance.
+  warnings.warn(
+/venv/main/lib/python3.12/site-packages/torch/_inductor/lowering.py:1960: FutureWarning: `torch._prims_common.check` is deprecated and will be removed in the future. Please use `torch._check*` functions instead.
+  check(
+/venv/main/lib/python3.12/site-packages/torch/_inductor/lowering.py:1960: FutureWarning: `torch._prims_common.check` is deprecated and will be removed in the future. Please use `torch._check*` functions instead.
+  check(
+[procrustes_2side_pe5_fp32z1] step=  500/4000 (0.066B tok) dev_ce=4.0039 elapsed=1365.3s
+[procrustes_2side_pe5_fp32z1] step= 1000/4000 (0.131B tok) dev_ce=3.6853 elapsed=2697.1s
+[procrustes_2side_pe5_fp32z1] step= 1500/4000 (0.197B tok) dev_ce=3.5276 elapsed=4028.8s
+[procrustes_2side_pe5_fp32z1] step= 2000/4000 (0.262B tok) dev_ce=3.4167 elapsed=5360.3s
+[procrustes_2side_pe5_fp32z1] step= 2500/4000 (0.328B tok) dev_ce=3.3275 elapsed=6691.4s
+[procrustes_2side_pe5_fp32z1] step= 3000/4000 (0.393B tok) dev_ce=3.2591 elapsed=8022.4s
+[procrustes_2side_pe5_fp32z1] step= 3400/4000 (0.446B tok) dev_ce=3.2182 elapsed=9089.0s
+[procrustes_2side_pe5_fp32z1] step= 3500/4000 (0.459B tok) dev_ce=3.2102 elapsed=9362.0s
+[procrustes_2side_pe5_fp32z1] step= 3700/4000 (0.485B tok) dev_ce=3.1970 elapsed=9899.5s
+[procrustes_2side_pe5_fp32z1] step= 4000/4000 (0.524B tok) dev_ce=3.1818 elapsed=10701.6s
+DONE [procrustes_2side_pe5_fp32z1] dev_ce=3.1818 fq=3.2133 mat=6534MB opt=95.9ms step=2645.8ms peak=18.41GiB gb=0 wall=10702s

@@ -1,0 +1,16 @@
+/venv/main/lib/python3.12/site-packages/torch/_dynamo/utils.py:3895: UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /pytorch/aten/src/ATen/native/layer_norm.cpp:344.)
+  return node.target(*args, **kwargs)  # type: ignore[operator]
+[sf_factored_r256_ritz] params=416,974,080 init=cbcb405ff7 g1=6598c8f359 val0=11.0952
+/venv/main/lib/python3.12/site-packages/torch/_inductor/compile_fx.py:322: UserWarning: TensorFloat32 tensor cores for float32 matrix multiplication available but not enabled. Consider setting `torch.set_float32_matmul_precision('high')` for better performance.
+  warnings.warn(
+[sf_factored_r256_ritz] step=  500/4000 (0.066B tok) dev_ce=3.9718 elapsed=1455.8s
+[sf_factored_r256_ritz] step= 1000/4000 (0.131B tok) dev_ce=3.6642 elapsed=2850.7s
+[sf_factored_r256_ritz] step= 1500/4000 (0.197B tok) dev_ce=3.5157 elapsed=4243.4s
+[sf_factored_r256_ritz] step= 2000/4000 (0.262B tok) dev_ce=3.4080 elapsed=5633.5s
+[sf_factored_r256_ritz] step= 2500/4000 (0.328B tok) dev_ce=3.3217 elapsed=7021.2s
+[sf_factored_r256_ritz] step= 3000/4000 (0.393B tok) dev_ce=3.2541 elapsed=8407.5s
+[sf_factored_r256_ritz] step= 3400/4000 (0.446B tok) dev_ce=3.2143 elapsed=9518.9s
+[sf_factored_r256_ritz] step= 3500/4000 (0.459B tok) dev_ce=3.2062 elapsed=9803.2s
+[sf_factored_r256_ritz] step= 3700/4000 (0.485B tok) dev_ce=3.1931 elapsed=10363.3s
+[sf_factored_r256_ritz] step= 4000/4000 (0.524B tok) dev_ce=3.1788 elapsed=11198.1s
+DONE [sf_factored_r256_ritz] dev_ce=3.1788 fq=3.2093 mat=1227MB opt=227.6ms step=2763.7ms peak=13.23GiB gb=0 wall=11198s
