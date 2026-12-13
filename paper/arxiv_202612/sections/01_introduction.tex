@@ -26,7 +26,8 @@ We study two optimizer families (\cref{fig:overview}). \emph{SOAP} keeps Adam's 
 \begin{enumerate}[leftmargin=1.5em,itemsep=1pt,topsep=3pt]
   \item \textbf{A controlled ablation of SOAP.} A stepwise 417M ablation with learning-rate controls shows that batched one-sided SOAP matches tuned two-sided SOAP with $68\%$ fewer state bytes and $6.5\times$ lower optimizer time, and that warm-started subspace iteration beats a tangent update by $0.035$--$0.050$ nats.
   \item \textbf{ProcrustesSOAP.} A top-$k$ panel refresh with minimal tail rotation and $O(mnk)$ moment transport holds one-sided SOAP's quality over 32,000 steps at 417M. Its speed advantage appears at widths of 4096 and above.
-  \item \textbf{A diagnosis of low-rank SOAP.} CoreRes-SOAP stays within $0.003$ nats of two-sided SOAP with one compressed axis; with two it trails the one-axis version by $0.043$ nats at the best of four learning rates.
+  \item \textbf{A diagnosis of low-rank SOAP.} CoreRes-SOAP stays within $0.003$ nats of two-sided SOAP with one compressed axis; with two it trails the one-axis version by $0.043$ nats at the best of five learning rates.
+  \item \textbf{One-sided coupled KL-Shampoo.} Dropping the wide-axis factor of coupled KL-Shampoo keeps held-out loss within $0.005$ nats of the dense method at 124M and 417M with $2.5\times$ fewer state bytes and $2.2$--$3.4\times$ lower optimizer time.
   \item \textbf{SpikeFlat-KL.} A low-rank coupled KL-Shampoo with a closed-form flat tail and a factored second moment finishes within $0.010$--$0.014$ nats of dense coupled KL-Shampoo at 417M with $5.1$--$6.2\times$ fewer state bytes ($74$--$81\%$ of its gain over AdamW), and at rank 256 stores fewer bytes than BF16 AdamW.
 \end{enumerate}
 

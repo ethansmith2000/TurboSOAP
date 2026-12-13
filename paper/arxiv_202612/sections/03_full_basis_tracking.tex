@@ -22,7 +22,7 @@ ProcrustesSOAP & Full $d \times d$; only the leading $k$ columns are refreshed &
 CoreRes-SOAP & Full on $d_{\mathrm{model}}$; rank-$r$ sketch on $d_{\mathrm{ff}}$ & Thin orthogonalization of the sketch; $O(d_{\mathrm{ff}} s^2)$ & Core plus orthogonal residual; $O(mn(d_{\mathrm{model}} + s))$ \\
 \midrule
 \multicolumn{4}{@{}l}{\textit{Track II: coupled KL-Shampoo (moments in parameter coordinates)}} \\
-Dense Coupled KL-Shampoo & Full $d \times d$ on both axes (one-sided: $d_{\mathrm{model}}$ only) & Block orthogonalization every 5 steps; $O(d^3)$ & None \\
+Dense and one-sided Coupled KL-Shampoo & Full $d \times d$ on both axes (one-sided: $d_{\mathrm{model}}$ only) & Block orthogonalization every 5 steps; $O(d^3)$ & None \\
 SpikeFlat-KL & Rank-$r$ sketch on both axes, plus a flat tail & Thin orthogonalization every 2 steps; $O(d s^2)$ per axis & None for moments; the sketch is re-expressed in $O(d s^2)$ \\
 \bottomrule
 \end{tabularx}
@@ -116,4 +116,4 @@ Let $Q, U \in \Stiefel(d, s)$ have largest principal angle $\theta_{\max}$, and 
 In \emph{hybrid} CoreRes-SOAP the $d_{\mathrm{model}}$ axis keeps a full basis and the $d_{\mathrm{ff}}$ axis uses the thin sketch. Rotated Adam runs on a projected $d_{\mathrm{model}} \times r$ core and a second Adam on the residual orthogonal to the sketch (\cref{app:mem_formulas}). Every direction of $W$ is still rotated along the $d_{\mathrm{model}}$ axis, and the method finishes within $0.003$ nats of tuned two-sided SOAP at 417M (\cref{tab:417m}).
 
 \paragraph{Two compressed axes.}
-Removing the $d_{\mathrm{model}}^2$ buffers as well requires a sketch on both axes. The doubly-rotated core then spans $r_L r_R$ of the $mn$ dimensions of matrix space, which is $2.3\%$ for 417M MLP matrices and $6.3\%$ for attention matrices at $r = 384$; every other direction gets plain Adam in parameter coordinates. This \emph{dual-axis} variant is $0.043$--$0.085$ nats worse than the hybrid across four learning rates (\cref{sec:causal_ladder}). The split is additive, SOAP inside the core and Adam outside it. Track~II instead applies a low-rank operator multiplicatively, so that every direction is whitened.
+Removing the $d_{\mathrm{model}}^2$ buffers as well requires a sketch on both axes. The doubly-rotated core then spans $r_L r_R$ of the $mn$ dimensions of matrix space, which is $2.3\%$ for 417M MLP matrices and $6.3\%$ for attention matrices at $r = 384$; every other direction gets plain Adam in parameter coordinates. This \emph{dual-axis} variant is $0.043$--$0.085$ nats worse than the hybrid across five learning rates (\cref{sec:causal_ladder}). The split is additive, SOAP inside the core and Adam outside it. Track~II instead applies a low-rank operator multiplicatively, so that every direction is whitened.

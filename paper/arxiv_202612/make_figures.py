@@ -44,6 +44,7 @@ STYLE = {
     'CoreRes-SOAP': ('#6d28d9', 'd'),
     'Grafted Shampoo': ('#9d174d', '<'),
     'Dense Coupled KL': ('#be123c', 'h'),
+    '1-sided Coupled KL': ('#e11d48', 'D'),
     'SpikeFlat-KL high': ('#c2410c', '*'),
     'SpikeFlat-KL low': ('#ea580c', 'X'),
 }
@@ -102,6 +103,7 @@ ARMS_124 = [
     ('turbosoap_1side', '1-sided SOAP', STYLE['1-sided SOAP']),
     ('shampoo', 'Grafted Shampoo (1-sided)', STYLE['Grafted Shampoo']),
     ('shampoo_kl', 'Dense Coupled KL', STYLE['Dense Coupled KL']),
+    ('shampoo_kl_1side', '1-sided Coupled KL', STYLE['1-sided Coupled KL']),
     ('sf_factored_r384', r'SpikeFlat-KL ($r$=384)', STYLE['SpikeFlat-KL high']),
     ('sf_factored_r192', r'SpikeFlat-KL ($r$=192)', STYLE['SpikeFlat-KL low']),
 ]
@@ -113,6 +115,7 @@ ARMS_417 = [
     ('procrustes_1side_pe8', '1-sided ProcrustesSOAP', STYLE['ProcrustesSOAP']),
     ('subspace_l_r384', r'CoreRes-SOAP (hybrid, $r$=384)', STYLE['CoreRes-SOAP']),
     ('shampoo_kl', 'Dense Coupled KL', STYLE['Dense Coupled KL']),
+    ('shampoo_kl_1side', '1-sided Coupled KL', STYLE['1-sided Coupled KL']),
     ('sf_factored_r384', r'SpikeFlat-KL ($r$=384)', STYLE['SpikeFlat-KL high']),
     ('sf_factored_r256', r'SpikeFlat-KL ($r$=256)', STYLE['SpikeFlat-KL low']),
 ]
@@ -122,6 +125,7 @@ FRONTIER_LEGEND = [
     ('2-sided SOAP (FP32)', '2-sided SOAP'), ('2-sided SOAP (FP32, tuned LR)', '2-sided SOAP (tuned)'),
     ('1-sided SOAP', '1-sided SOAP'), ('1-sided ProcrustesSOAP', 'ProcrustesSOAP'),
     (r'CoreRes-SOAP (hybrid, $r$=384)', 'CoreRes-SOAP'), ('Dense Coupled KL', 'Dense Coupled KL'),
+    ('1-sided Coupled KL', '1-sided Coupled KL'),
     (r'SpikeFlat-KL ($r$=384)', 'SpikeFlat-KL high'), (r'SpikeFlat-KL ($r$=192 / 256)', 'SpikeFlat-KL low'),
 ]
 MS = {'*': 16, 'X': 12.5, 'p': 12.5, 'P': 11.5}
@@ -145,12 +149,14 @@ def make_fig1_frontier(m: dict[str, Any]) -> None:
     panels = (
         ('exp_124m', ARMS_124, '(a) 124M, 2.2B tokens ($n$=3)', (3.0300, 3.0610), 3.0860,
          {'regular_soap': 1.0}, [('shampoo_kl', 'Dense Coupled KL', (-12, 0), 'right'),
-                                 ('turbosoap_1side', '1-sided SOAP', (0, -20), 'center'),
+                                 ('turbosoap_1side', '1-sided SOAP', (0, 22), 'center'),
+                                 ('shampoo_kl_1side', '1-sided\nCoupled KL', (14, 2), 'left'),
                                  ('sf_factored_r192', r'SpikeFlat-KL ($r$=192)', (14, 12), 'left')]),
-        ('exp_417m', ARMS_417, '(b) 417M, 4.2B tokens ($n$=2)', (2.7645, 2.7855), 2.8193,
+        ('exp_417m', ARMS_417, '(b) 417M, 4.2B tokens ($n$=2)', (2.7605, 2.7855), 2.8193,
          {'regular_soap': 0.95, 'regular_soap_lr2.5e-3': 1.05, 'turbosoap_1side': 0.96, 'procrustes_1side_pe8': 1.04},
          [('shampoo_kl', 'Dense Coupled KL', (-12, 0), 'right'),
           ('turbosoap_1side', '1-sided SOAP', (13, -9), 'left'),
+          ('shampoo_kl_1side', '1-sided\nCoupled KL', (13, -3), 'left'),
           ('sf_factored_r256', r'SpikeFlat-KL ($r$=256)', (12, 20), 'left')]),
     )
     for col, (exp, arms, title, ylim_bot, top_lo, jitter, callouts) in enumerate(panels):
@@ -317,11 +323,15 @@ def _curve(run_dir: Path, name: str) -> tuple[np.ndarray, np.ndarray]:
             np.array([v['ce'] for v in s['validations']], dtype=np.float64))
 
 
-def paired_delta_curves(run_dir: Path, prefix: str, seeds: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+STAGE2_DIR = REPORTS / 'fw_full_horizon_stage2_20261213'   # full-horizon one-sided coupled KL-Shampoo runs
+
+
+def paired_delta_curves(run_dir: Path, prefix: str, seeds: tuple[int, ...],
+                        arm_dir: Path | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     deltas, grid = [], None
     for sd in seeds:
         st_a, ce_a = _curve(run_dir, f'adamw_s{sd}')
-        st_b, ce_b = _curve(run_dir, f'{prefix}_s{sd}')
+        st_b, ce_b = _curve(arm_dir or run_dir, f'{prefix}_s{sd}')
         assert np.array_equal(st_a, st_b), f'eval grid mismatch: {prefix}_s{sd}'
         if grid is None:
             grid = st_a
@@ -348,6 +358,7 @@ def make_fig4_convergence(m: dict[str, Any]) -> None:
         ('turbosoap_lr2.5e-3', 'turbosoap_1side', s3),
         ('shampoo', 'shampoo', s3),
         ('shampoo_kl_2side_w200', 'shampoo_kl', s3),
+        ('shampoo_kl_1side_w200', 'shampoo_kl_1side', s3, STAGE2_DIR),
         ('sf_factored_r384_w200', 'sf_factored_r384', s3),
         ('sf_factored_r192_w200', 'sf_factored_r192', s3),
     ]
@@ -358,6 +369,7 @@ def make_fig4_convergence(m: dict[str, Any]) -> None:
         ('procrustes_1side_pe8', 'procrustes_1side_pe8', s2),
         ('subspace_l_r384', 'subspace_l_r384', s2),
         ('shampoo_kl_2side', 'shampoo_kl', s2),
+        ('shampoo_kl_1side', 'shampoo_kl_1side', s2, STAGE2_DIR),
         ('sf_factored_r384', 'sf_factored_r384', s2),
         ('sf_factored_r256', 'sf_factored_r256', s2),
     ]
@@ -365,13 +377,13 @@ def make_fig4_convergence(m: dict[str, Any]) -> None:
         (ax1, REPORTS / 'fw_chinchilla_124m_2p2b_20261205', arms_124, sty124, lab124, '(a) 124M ($n$=3)', 16_800,
          (-0.130, 0.014)),
         (ax2, REPORTS / 'fw_417m_4p2b_20261206', arms_417, sty417, lab417, '(b) 417M ($n$=2)', 32_000,
-         (-0.068, 0.024)),
+         (-0.073, 0.024)),
     )
     for ax, run_dir, arms, sty, lab, title, total, ylim in panels:
         ax.axhline(0.0, color=STYLE['AdamW'][0], lw=2.0, ls='--', zorder=2)
         ax.text(total / 1000.0 * 0.99, 0.0015, 'AdamW', fontsize=fs, color=STYLE['AdamW'][0], ha='right', va='bottom')
-        for prefix, key, seeds in arms:
-            st, mean, sdv = paired_delta_curves(run_dir, prefix, seeds)
+        for prefix, key, seeds, *arm_dir in arms:
+            st, mean, sdv = paired_delta_curves(run_dir, prefix, seeds, arm_dir[0] if arm_dir else None)
             keep = st > 0
             color, marker = sty[key]
             x = st[keep] / 1000.0

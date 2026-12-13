@@ -403,6 +403,7 @@ STATE_124M = {
     'turbosoap_1side': S_TURBO(768),
     'shampoo': ('shampoo', {'cap': 1536}),
     'shampoo_kl': S_SHAMPOO_KL,
+    'shampoo_kl_1side': ('shampoo_kl', {'cap': 768}),
     'sf_factored_r384': S_SF(0.5, 384, 0, 'factored'),
     'sf_factored_r192': S_SF(0.25, 192, 0, 'factored'),
 }
@@ -422,6 +423,7 @@ STATE_417M = {
     'procrustes_1side_pe8': S_PROC(1536),
     'subspace_l_r384': S_CORERES(1536, 384),
     'shampoo_kl': S_SHAMPOO_KL,
+    'shampoo_kl_1side': S_SHAMPOO_KL_1S,
     'sf_factored_r384': S_SF(0.25, 384, 0, 'factored'),
     'sf_factored_r256': S_SF(0.25, 256, 0, 'factored'),
 }
@@ -444,7 +446,9 @@ STATE_LADDER = {
 STATE_ALGO_4K = {
     'shampoo_2side_kl': S_SHAMPOO_KL,
     'shampoo_2side_kl_factoredV_lr2.0e-3': S_SHAMPOO_KL_FV,
+    'shampoo_1side_kl_lr1.6e-3': S_SHAMPOO_KL_1S,
     'shampoo_1side_kl_lr2.0e-3': S_SHAMPOO_KL_1S,
+    'shampoo_1side_kl_lr2.5e-3': S_SHAMPOO_KL_1S,
     'shampoo_2side_graft': ('shampoo', {'cap': 10_000}),
     'turbo_1side_tangent_ns1_f2': S_TURBO(1536),
     'turbo_1side_tangent_ns1_f10': S_TURBO(1536),
@@ -452,6 +456,7 @@ STATE_ALGO_4K = {
     'sf_denseV_r256': S_SF(0.25, 256, 0, 'dense'),
     'sf_factored_r256': S_SF(0.25, 256, 0, 'factored'),
     'sf_zeroV_r256': S_SF(0.25, 256, 0, 'none'),
+    'factored_v_id_lr4.5e-4': S_FACTORED_V_ID,
     'factored_v_id_lr8e-4': S_FACTORED_V_ID,
     'factored_v_id_lr1.4e-3': S_FACTORED_V_ID,
     'factored_v_id_lr2.0e-3': S_FACTORED_V_ID,
@@ -459,7 +464,13 @@ STATE_ALGO_4K = {
     'coreres_uniform_r384_lr1.2e-3': S_CORERES_BOTH(384, 0),
     'coreres_uniform_r384': S_CORERES_BOTH(384, 0),
     'coreres_uniform_r384_lr2.8e-3': S_CORERES_BOTH(384, 0),
+    'coreres_uniform_r384_lr4.2e-3': S_CORERES_BOTH(384, 0),
     'procrustes_2side_pe8_p3': S_PROC(10_000),
+    'procrustes_2side_pe8_fp32z1': S_PROC(10_000),
+    'procrustes_2side_pe5_fp32z1': S_PROC(10_000),
+    'sf_factored_r256_ritz': S_SF(0.25, 256, 0, 'factored'),
+    'sf_factored_r256_nystrom': S_SF(0.25, 256, 0, 'factored'),
+    'sf_factored_r256_nystrom_ritz': S_SF(0.25, 256, 0, 'factored'),
 }
 STATE_WIDE = {
     'wide4k_1side_bcgs2_q10': S_TURBO(4096),
@@ -474,6 +485,7 @@ STATE_SYS_FULL = {
         'turbosoap_2side': S_TURBO(10_000), 'turbosoap_1side': S_TURBO(768),
         'subspace_both_r192': S_CORERES_BOTH(192, 0),
         'shampoo_1side_graft': ('shampoo', {'cap': 1536}), 'shampoo_2side_kl': S_SHAMPOO_KL,
+        'shampoo_1side_kl': ('shampoo_kl', {'cap': 768}),
         'sf_factored_r192': S_SF(0.25, 192, 0, 'factored'),
         'sf_factored_r384': S_SF(0.5, 384, 0, 'factored'),
         'sf_r192_sand': S_SF(0.25, 192, 256, 'dense'),
@@ -484,13 +496,14 @@ STATE_SYS_FULL = {
         'turbosoap_2side': S_TURBO(10_000), 'turbosoap_1side': S_TURBO(1536),
         'procrustes_1side_p10q50': S_PROC(1536), 'subspace_l_r384': S_CORERES(1536, 384),
         'subspace_both_r384': S_CORERES_BOTH(384, 0), 'procrustes_2side_p10q50': S_PROC(10_000),
-        'shampoo_2side_kl': S_SHAMPOO_KL,
+        'shampoo_2side_kl': S_SHAMPOO_KL, 'shampoo_1side_kl': S_SHAMPOO_KL_1S,
         'sf_factored_r256': S_SF(0.25, 256, 0, 'factored'), 'sf_factored_r384': S_SF(0.25, 384, 0, 'factored'),
         'sf_r384_w256_sand': S_SF(0.25, 384, 256, 'dense'),
     },
     '1.2b_gqa': {
         'adamw': S_ADAMW, 'muon': S_MUON, 'turbosoap_1side': S_TURBO(2048),
         'procrustes_1side_p10q50': S_PROC(2048), 'subspace_both_r512': S_CORERES_BOTH(512, 0),
+        'shampoo_1side_kl': ('shampoo_kl', {'cap': 2048}),
         'sf_factored_r512': S_SF(0.25, 512, 0, 'factored'),
         'sf_r512_w256_sand': S_SF(0.25, 512, 256, 'dense'),
     },
@@ -508,6 +521,7 @@ def scale_specs(arch_key: str) -> dict[str, tuple[str, dict[str, Any]]]:
         'turbosoap_2side': S_TURBO(10 ** 9),
         'turbosoap_1side': S_TURBO(d),
         'procrustes_1side_p10q50': S_PROC(d),
+        'shampoo_1side_kl': ('shampoo_kl', {'cap': d}),
         'subspace_l_512': S_CORERES(d, 512),
         'subspace_both_512': S_CORERES_BOTH(512, 0),
         'sf_r512_w256_sand': S_SF(max(0.25, 512 / d), 512, 256, 'dense'),
@@ -522,6 +536,7 @@ SCALED_ARM_TO_KEY = {
     'adamw': 'adamw_fp32', 'muon': 'muon_bf16', 'turbosoap_1side': 'turbosoap_1side',
     'procrustes_1side_p10q50': 'procrustes_1side_p10q50', 'subspace_both_r512': 'subspace_both_512',
     'sf_factored_r512': 'sf_factored_r512', 'sf_r512_w256_sand': 'sf_r512_w256_sand',
+    'shampoo_1side_kl': 'shampoo_1side_kl',
 }
 
 
@@ -574,6 +589,7 @@ LABELS_124M = {
     'turbosoap_1side': '1-sided SOAP',
     'shampoo': 'Grafted Shampoo (1-sided)',
     'shampoo_kl': 'Dense Coupled KL-Shampoo',
+    'shampoo_kl_1side': '1-sided Coupled KL-Shampoo',
     'sf_factored_r384': r'SpikeFlat-KL (Fact.-$V, r=384$)',
     'sf_factored_r192': r'SpikeFlat-KL (Fact.-$V, r=192$)',
 }
@@ -591,6 +607,7 @@ LABELS_417M = {
     'procrustes_1side_pe8': '1-sided ProcrustesSOAP',
     'subspace_l_r384': r'CoreRes-SOAP (hybrid, $r=384$)',
     'shampoo_kl': 'Dense Coupled KL-Shampoo',
+    'shampoo_kl_1side': '1-sided Coupled KL-Shampoo',
     'sf_factored_r384': r'SpikeFlat-KL (Fact.-$V, r=384$)',
     'sf_factored_r256': r'SpikeFlat-KL (Fact.-$V, r=256$)',
 }
@@ -612,7 +629,9 @@ LABELS_LADDER = {
 LABELS_ALGO_4K = {
     'shampoo_2side_kl': r'Dense Coupled KL-Shampoo (2-sided)',
     'shampoo_2side_kl_factoredV_lr2.0e-3': r'Dense Coupled KL-Shampoo + Fact.-$V$',
-    'shampoo_1side_kl_lr2.0e-3': r'1-sided Coupled KL-Shampoo',
+    'shampoo_1side_kl_lr1.6e-3': r'1-sided Coupled KL-Shampoo (LR $1.6\mathrm{e}{-3}$)',
+    'shampoo_1side_kl_lr2.0e-3': r'1-sided Coupled KL-Shampoo (LR $2.0\mathrm{e}{-3}$)',
+    'shampoo_1side_kl_lr2.5e-3': r'1-sided Coupled KL-Shampoo (LR $2.5\mathrm{e}{-3}$)',
     'shampoo_2side_graft': r'Grafted Shampoo (2-sided, uncoupled)',
     'turbo_1side_tangent_ns1_f2': r'1-sided SOAP, tangent update every 2 steps',
     'turbo_1side_tangent_ns1_f10': r'1-sided SOAP, tangent update every 10 steps',
@@ -620,6 +639,7 @@ LABELS_ALGO_4K = {
     'sf_denseV_r256': r'SpikeFlat-KL (Dense-$V, r=256$)',
     'sf_factored_r256': r'SpikeFlat-KL (Fact.-$V, r=256$)',
     'sf_zeroV_r256': r'SpikeFlat-KL (Zero-$V, r=256$)',
+    'factored_v_id_lr4.5e-4': r'Factored-$V$ only ($P_L{=}P_R{=}I$, LR $4.5\mathrm{e}{-4}$)',
     'factored_v_id_lr8e-4': r'Factored-$V$ only ($P_L{=}P_R{=}I$, LR $8\mathrm{e}{-4}$)',
     'factored_v_id_lr1.4e-3': r'Factored-$V$ only ($P_L{=}P_R{=}I$, LR $1.4\mathrm{e}{-3}$)',
     'factored_v_id_lr2.0e-3': r'Factored-$V$ only ($P_L{=}P_R{=}I$, LR $2.0\mathrm{e}{-3}$)',
@@ -627,7 +647,13 @@ LABELS_ALGO_4K = {
     'coreres_uniform_r384_lr1.2e-3': r'CoreRes-SOAP (dual-axis, LR $1.2\mathrm{e}{-3}$)',
     'coreres_uniform_r384': r'CoreRes-SOAP (dual-axis, LR $2.0\mathrm{e}{-3}$)',
     'coreres_uniform_r384_lr2.8e-3': r'CoreRes-SOAP (dual-axis, LR $2.8\mathrm{e}{-3}$)',
+    'coreres_uniform_r384_lr4.2e-3': r'CoreRes-SOAP (dual-axis, LR $4.2\mathrm{e}{-3}$)',
     'procrustes_2side_pe8_p3': r'2-sided ProcrustesSOAP (8 polar steps)',
+    'procrustes_2side_pe8_fp32z1': r'\quad with strict-FP32 $Z_1$ (8 polar steps)',
+    'procrustes_2side_pe5_fp32z1': r'\quad with strict-FP32 $Z_1$ (5 polar steps)',
+    'sf_factored_r256_ritz': r'\quad + Rayleigh--Ritz rotation',
+    'sf_factored_r256_nystrom': r'\quad + Nystr\"om sketch transport',
+    'sf_factored_r256_nystrom_ritz': r'\quad + Nystr\"om transport and Rayleigh--Ritz',
 }
 LABELS_WIDE = {
     'wide4k_1side_bcgs2_q10': r'1-sided SOAP',
@@ -635,16 +661,17 @@ LABELS_WIDE = {
     'wide4k_1side_proc_p10q50_exp25': r'1-sided ProcrustesSOAP + 25\% tail rot.',
     'wide4k_subspace_l_r512': r'CoreRes-SOAP (hybrid, $r=512$)',
 }
+NEW_SYS_ARM = 'shampoo_1side_kl'
 SYS_ARM_124M = {
     'adamw': 'adamw', 'muon': 'muon', 'regular_soap': 'regular_soap',
     'turbosoap_1side': 'turbosoap_1side', 'shampoo': 'shampoo_1side_graft',
-    'shampoo_kl': 'shampoo_2side_kl', 'sf_factored_r384': 'sf_factored_r384',
+    'shampoo_kl': 'shampoo_2side_kl', 'shampoo_kl_1side': 'shampoo_1side_kl', 'sf_factored_r384': 'sf_factored_r384',
     'sf_factored_r192': 'sf_factored_r192',
 }
 SYS_ARM_417M = {
     'adamw': 'adamw', 'regular_soap': 'regular_soap', 'regular_soap_lr2.5e-3': 'regular_soap',
     'turbosoap_1side': 'turbosoap_1side', 'procrustes_1side_pe8': 'procrustes_1side_p10q50',
-    'subspace_l_r384': 'subspace_l_r384', 'shampoo_kl': 'shampoo_2side_kl',
+    'subspace_l_r384': 'subspace_l_r384', 'shampoo_kl': 'shampoo_2side_kl', 'shampoo_kl_1side': 'shampoo_1side_kl',
     'sf_factored_r384': 'sf_factored_r384', 'sf_factored_r256': 'sf_factored_r256',
 }
 
@@ -669,13 +696,26 @@ def _add_derived(summary: dict[str, Any], raw: dict[str, list[dict[str, Any]]],
 
 def build_all() -> dict[str, Any]:
     sys_data = load_json(REPORTS / 'systems_bench_steady_20261212' / 'systems_summary.json')
-    sys_full = {(r['preset'], r['arm']): r for r in sys_data['full_models']}
+    # Preset forward+backward medians come from the 2026-12-12 benchmark only, so existing rows do not move.
     fb_med_124 = float(np.median([r['fb_ms_bs128'] for r in sys_data['full_models'] if r['preset'] == '124m']))
     fb_med_417 = float(np.median([r['fb_ms_bs128'] for r in sys_data['full_models'] if r['preset'] == '417m']))
+    # One-sided coupled KL-Shampoo was benchmarked in the 2026-12-13 rerun of the same script on the same GPU model;
+    # only that arm is taken from the rerun (shared arms' optimizer means agree within 0.5% at 417M, 5% / 2.3 ms at 124M).
+    sys_new = load_json(REPORTS / 'systems_bench_steady_20261213' / 'systems_summary.json')
+    assert sys_new['gpu_name'] == sys_data['gpu_name']
+    for sect in ('full_models', 'scaled_7b', 'scaled_70b'):
+        added = [dict(r, bench_source='systems_bench_steady_20261213') for r in sys_new[sect] if r['arm'] == NEW_SYS_ARM]
+        assert added, sect
+        sys_data[sect] = sys_data[sect] + added
+    for ana_key in ('analytical_1p2b_gb', 'analytical_7b_gb', 'analytical_70b_gb'):
+        sys_data[ana_key][NEW_SYS_ARM] = sys_new[ana_key][NEW_SYS_ARM]
+    sys_full = {(r['preset'], r['arm']): r for r in sys_data['full_models']}
     mem = build_memory_accounting(sys_data)
 
     # ---- 124M (2.202B tokens, 16,800 steps, all uniform warmup=200) ----
     d124 = REPORTS / 'fw_chinchilla_124m_2p2b_20261205'
+    dstage2 = REPORTS / 'fw_full_horizon_stage2_20261213'
+    run_dir_override = {'shampoo_kl_1side': dstage2}
     runs_124 = {
         'adamw': ['adamw_s206', 'adamw_s207', 'adamw_s208'],
         'muon': ['muon_s206', 'muon_s207', 'muon_s208'],
@@ -683,10 +723,11 @@ def build_all() -> dict[str, Any]:
         'turbosoap_1side': ['turbosoap_lr2.5e-3_s206', 'turbosoap_lr2.5e-3_s207', 'turbosoap_lr2.5e-3_s208'],
         'shampoo': ['shampoo_s206', 'shampoo_s207', 'shampoo_s208'],
         'shampoo_kl': ['shampoo_kl_2side_w200_s206', 'shampoo_kl_2side_w200_s207', 'shampoo_kl_2side_w200_s208'],
+        'shampoo_kl_1side': ['shampoo_kl_1side_w200_s206', 'shampoo_kl_1side_w200_s207', 'shampoo_kl_1side_w200_s208'],
         'sf_factored_r384': ['sf_factored_r384_w200_s206', 'sf_factored_r384_w200_s207', 'sf_factored_r384_w200_s208'],
         'sf_factored_r192': ['sf_factored_r192_w200_s206', 'sf_factored_r192_w200_s207', 'sf_factored_r192_w200_s208'],
     }
-    raw_124 = {k: [load_run_sealed(d124, r) for r in v] for k, v in runs_124.items()}
+    raw_124 = {k: [load_run_sealed(run_dir_override.get(k, d124), r) for r in v] for k, v in runs_124.items()}
     adamw_124_by_seed = {r['seed']: r for r in raw_124['adamw']}
     soap_124_by_seed = {r['seed']: r for r in raw_124['regular_soap']}
     kl_124_by_seed = {r['seed']: r for r in raw_124['shampoo_kl']}
@@ -703,7 +744,7 @@ def build_all() -> dict[str, Any]:
         assert abs(sr['matrix_state_mb'] - agg['mat_mb']) / agg['mat_mb'] < REL_TOL, f'124m sys/train state mismatch {key}'
         est_step = fb_med_124 + sr['opt_mean_ms']
         agg['timing'] = {
-            'source': 'systems_bench_steady_20261212 full_models[124m] (unloaded 1-GPU, bs=128, preset median fb + opt)',
+            'source': sr.get('bench_source', 'systems_bench_steady_20261212') + ' full_models[124m] (unloaded 1-GPU, bs=128, 20261212 preset median fb + opt)',
             'fb_med_ms': fb_med_124,
             'opt_ord_ms': sr['opt_ord_med_ms'],
             'opt_ref_ms': sr['opt_ref_med_ms'],
@@ -745,10 +786,11 @@ def build_all() -> dict[str, Any]:
         'procrustes_1side_pe8': ['procrustes_1side_pe8_s206', 'procrustes_1side_pe8_s207'],
         'subspace_l_r384': ['subspace_l_r384_s206', 'subspace_l_r384_s207'],
         'shampoo_kl': ['shampoo_kl_2side_s206', 'shampoo_kl_2side_s207'],
+        'shampoo_kl_1side': ['shampoo_kl_1side_s206', 'shampoo_kl_1side_s207'],
         'sf_factored_r384': ['sf_factored_r384_s206', 'sf_factored_r384_s207'],
         'sf_factored_r256': ['sf_factored_r256_s206', 'sf_factored_r256_s207'],
     }
-    raw_417 = {k: [load_run_sealed(d417, r) for r in v] for k, v in runs_417.items()}
+    raw_417 = {k: [load_run_sealed(run_dir_override.get(k, d417), r) for r in v] for k, v in runs_417.items()}
     adamw_417_by_seed = {r['seed']: r for r in raw_417['adamw']}
     reg_417_by_seed = {r['seed']: r for r in raw_417['regular_soap']}
     reg25_417_by_seed = {r['seed']: r for r in raw_417['regular_soap_lr2.5e-3']}
@@ -768,7 +810,7 @@ def build_all() -> dict[str, Any]:
         assert abs(sr['matrix_state_mb'] - agg['mat_mb']) / agg['mat_mb'] < REL_TOL, f'417m sys/train state mismatch {key}'
         est_step = fb_med_417 + sr['opt_mean_ms']
         agg['timing'] = {
-            'source': 'systems_bench_steady_20261212 full_models[417m] (unloaded 1-GPU, bs=128, preset median fb + opt)',
+            'source': sr.get('bench_source', 'systems_bench_steady_20261212') + ' full_models[417m] (unloaded 1-GPU, bs=128, 20261212 preset median fb + opt)',
             'fb_med_ms': fb_med_417,
             'opt_ord_ms': sr['opt_ord_med_ms'],
             'opt_ref_ms': sr['opt_ref_med_ms'],
@@ -821,6 +863,7 @@ def build_all() -> dict[str, Any]:
     dalgo = REPORTS / 'fw_417m_algo_explore_4k_20261209'
     dverify = REPORTS / 'fw_417m_pruned_verify_4k_20261209'
     dctrl = REPORTS / 'fw_417m_controls_4k_20261211'
+    dstage1 = REPORTS / 'fw_417m_stage1_4k_20261213'
     algo_dirs = {
         'shampoo_2side_kl': dalgo,
         'shampoo_2side_kl_factoredV_lr2.0e-3': dctrl,
@@ -840,6 +883,10 @@ def build_all() -> dict[str, Any]:
         'coreres_uniform_r384': dverify,
         'coreres_uniform_r384_lr2.8e-3': dctrl,
         'procrustes_2side_pe8_p3': dverify,
+        'shampoo_1side_kl_lr1.6e-3': dstage1, 'shampoo_1side_kl_lr2.5e-3': dstage1,
+        'factored_v_id_lr4.5e-4': dstage1, 'coreres_uniform_r384_lr4.2e-3': dstage1,
+        'procrustes_2side_pe8_fp32z1': dstage1, 'procrustes_2side_pe5_fp32z1': dstage1,
+        'sf_factored_r256_ritz': dstage1, 'sf_factored_r256_nystrom': dstage1, 'sf_factored_r256_nystrom_ritz': dstage1,
     }
     kl_4k_docs = load_run_dev(dalgo, 'shampoo_2side_kl')['docs']
     sfdense256_docs = load_run_dev(dalgo, 'sf_denseV_r256')['docs']
@@ -865,6 +912,12 @@ def build_all() -> dict[str, Any]:
         'factored_v_id_lr1.4e-3': ('sf_dense256', sfdense256_docs),
         'factored_v_id_lr2.0e-3': ('sf_dense256', sfdense256_docs),
         'procrustes_2side_pe8_p3': ('r0', rung0_docs),
+        'shampoo_1side_kl_lr1.6e-3': ('kl_2s', kl_4k_docs), 'shampoo_1side_kl_lr2.5e-3': ('kl_2s', kl_4k_docs),
+        'factored_v_id_lr4.5e-4': ('sf_dense256', sfdense256_docs),
+        'coreres_uniform_r384_lr4.2e-3': ('hybrid_cr', hybrid_cr_docs),
+        'procrustes_2side_pe8_fp32z1': ('r0', rung0_docs), 'procrustes_2side_pe5_fp32z1': ('r0', rung0_docs),
+        'sf_factored_r256_ritz': ('sf_fact256', sffact256_docs), 'sf_factored_r256_nystrom': ('sf_fact256', sffact256_docs),
+        'sf_factored_r256_nystrom_ritz': ('sf_fact256', sffact256_docs),
     }
 
     algo_4k: dict[str, Any] = {}
@@ -879,11 +932,11 @@ def build_all() -> dict[str, Any]:
         rec['local_ref'] = ref_tag
         rec['delta_vs_local'] = float(diff_loc.mean())
         rec['delta_vs_local_se'] = mbb_se(diff_loc)
-        if rname.startswith('factored_v_id'):
+        if rname.startswith('factored_v_id') or rname == 'sf_factored_r256':
             diff_fv = rec['docs'] - sffact256_docs
             rec['delta_vs_sf_fact256'] = float(diff_fv.mean())
             rec['delta_vs_sf_fact256_se'] = mbb_se(diff_fv)
-        if rname.startswith('coreres_uniform') or rname == 'shampoo_1side_kl_lr2.0e-3':
+        if rname.startswith('coreres_uniform') or rname.startswith('shampoo_1side_kl'):
             diff_sf = rec['docs'] - sffact384_docs
             rec['delta_vs_sf_fact384'] = float(diff_sf.mean())
             rec['delta_vs_sf_fact384_se'] = mbb_se(diff_sf)
@@ -1060,24 +1113,24 @@ GROUPS_124M = [
     ('Common reference point', ['adamw']),
     ('Track I: SOAP (moments in the rotated basis)', ['regular_soap', 'turbosoap_1side']),
     (r'Track II: coupled KL-Shampoo, with grafted Shampoo as a baseline (moments in parameter coordinates)',
-     ['shampoo_kl', 'shampoo', 'sf_factored_r384', 'sf_factored_r192']),
+     ['shampoo_kl', 'shampoo_kl_1side', 'shampoo', 'sf_factored_r384', 'sf_factored_r192']),
 ]
 GROUPS_417M = [
     ('Common reference point', ['adamw']),
     ('Track I: SOAP (moments in the rotated basis)', [
         'regular_soap_lr2.5e-3', 'regular_soap', 'turbosoap_1side', 'procrustes_1side_pe8', 'subspace_l_r384',
     ]),
-    ('Track II: coupled KL-Shampoo (moments in parameter coordinates)', ['shampoo_kl', 'sf_factored_r384', 'sf_factored_r256']),
+    ('Track II: coupled KL-Shampoo (moments in parameter coordinates)', ['shampoo_kl', 'shampoo_kl_1side', 'sf_factored_r384', 'sf_factored_r256']),
 ]
 # Row -> manifest field with the paired difference to its track reference (None: the reference row itself).
 DELTA_REF_124M = {
     'regular_soap': None, 'turbosoap_1side': 'paired_delta_soap',
-    'shampoo_kl': None, 'shampoo': 'paired_delta_kl', 'sf_factored_r384': 'paired_delta_kl', 'sf_factored_r192': 'paired_delta_kl',
+    'shampoo_kl': None, 'shampoo_kl_1side': 'paired_delta_kl', 'shampoo': 'paired_delta_kl', 'sf_factored_r384': 'paired_delta_kl', 'sf_factored_r192': 'paired_delta_kl',
 }
 DELTA_REF_417M = {
     'regular_soap_lr2.5e-3': None, 'regular_soap': 'paired_delta_soap_tuned', 'turbosoap_1side': 'paired_delta_soap_tuned',
     'procrustes_1side_pe8': 'paired_delta_soap_tuned', 'subspace_l_r384': 'paired_delta_soap_tuned',
-    'shampoo_kl': None, 'sf_factored_r384': 'paired_delta_kl', 'sf_factored_r256': 'paired_delta_kl',
+    'shampoo_kl': None, 'shampoo_kl_1side': 'paired_delta_kl', 'sf_factored_r384': 'paired_delta_kl', 'sf_factored_r256': 'paired_delta_kl',
 }
 
 
@@ -1107,7 +1160,8 @@ def render_tab_timing_appendix(m: dict[str, Any]) -> str:
     cap = (
         r'\caption{\textbf{Optimizer timing detail behind \Cref{tab:124m,tab:417m}} (unloaded 1-GPU steady state, batch 128, after 20 warmup steps). '
         r'Ordinary: median optimizer time on steps without a basis refresh; Refresh: median on refresh steps (for ProcrustesSOAP four of every five are panel refreshes, so this is a panel refresh; the full reset is counted in the mean); '
-        r'Mean: average over a full refresh cycle; Fwd+bwd: preset median forward+backward time; Est.\ step $=$ Fwd+bwd $+$ Mean.}'
+        r'Mean: average over a full refresh cycle; Fwd+bwd: preset median forward+backward time; Est.\ step $=$ Fwd+bwd $+$ Mean. '
+        r'The 1-sided Coupled KL-Shampoo rows come from a rerun of the benchmark one day later on the same GPU model; optimizer means of rows measured in both runs agree within $0.5\%$ at 417M and within $5\%$ (at most $2.3$\,ms) at 124M.}'
     )
     lines = HEADER + _table_open('4.0pt', '1.12', cap, 'tab:timing_app', r'@{}>{\raggedright\arraybackslash}Xccccc@{}', placement='t')
     lines.append(r'Optimizer & \shortstack{Ordinary\\(ms)} & \shortstack{Refresh\\(ms)} & \shortstack{Mean\\(ms)} & '
@@ -1158,7 +1212,7 @@ def render_tab_abl_tracking(m: dict[str, Any]) -> str:
     alg = m['exp_417m_algo_4k']
     cap = (
         r'\caption{\textbf{SOAP implementation and tracking ablations (Parts A and B).} ' + ABL_READ +
-        r' One GPU except $^\ddagger$4 GPUs with the same global batch.}'
+        r' One GPU except $^\ddagger$4 GPUs with the same global batch. The two strict-FP32 $Z_1$ rows were run four days after the row above them, from a later revision of the optimizer code.}'
     )
     lines = HEADER + _table_open('3.2pt', '1.12', cap, 'tab:abl_tracking', ABL_COLSPEC, placement='t')
     lines.append(ABL_HEAD)
@@ -1169,7 +1223,8 @@ def render_tab_abl_tracking(m: dict[str, Any]) -> str:
         'alt_procrustes_2side_p10q50_vsum_fixed', 'alt_procrustes_2side_p10q50_exp25',
     ]:
         lines.append(_abl_row(lad[rname], rname == 'rung0_reg_fp32_perm', 'delta_vs_r0', 'delta_vs_r0_se'))
-    lines.append(_abl_row(alg['procrustes_2side_pe8_p3'], False, 'delta_vs_r0', 'delta_vs_r0_se'))
+    for rname in ['procrustes_2side_pe8_p3', 'procrustes_2side_pe8_fp32z1', 'procrustes_2side_pe5_fp32z1']:
+        lines.append(_abl_row(alg[rname], False, 'delta_vs_r0', 'delta_vs_r0_se'))
     lines += [r'\midrule', r'\multicolumn{7}{@{}l}{\textit{Part B: warm-started subspace iteration vs.\ a tangent update with one Newton--Schulz retraction (reference: R4)}} \\']
     lines.append(_abl_row(lad['rung4_turbosoap_1side'], True))
     for rname in ['turbo_1side_tangent_ns1_f2', 'turbo_1side_tangent_ns1_f10']:
@@ -1192,16 +1247,37 @@ def render_tab_abl_lowrank(m: dict[str, Any]) -> str:
     lines += [r'\midrule', r'\multicolumn{7}{@{}l}{\textit{Part C: CoreRes-SOAP ($r=384$), one compressed axis vs.\ both (reference: hybrid)}} \\']
     lines.append(_abl_row(lad['alt_subspace_l_r384'], True))
     for rname in ['coreres_uniform_r384_lr8e-4', 'coreres_uniform_r384_lr1.2e-3',
-                  'coreres_uniform_r384', 'coreres_uniform_r384_lr2.8e-3']:
+                  'coreres_uniform_r384', 'coreres_uniform_r384_lr2.8e-3', 'coreres_uniform_r384_lr4.2e-3']:
         lines.append(_abl_row(alg[rname], False))
     lines += [r'\midrule', r'\multicolumn{7}{@{}l}{\textit{Part D: coupled KL-Shampoo controls (reference: Dense Coupled KL-Shampoo)}} \\']
     for rname in ['shampoo_2side_kl', 'shampoo_2side_kl_factoredV_lr2.0e-3',
-                  'shampoo_1side_kl_lr2.0e-3', 'shampoo_2side_graft', 'sf_factored_r384']:
+                  'shampoo_1side_kl_lr1.6e-3', 'shampoo_1side_kl_lr2.0e-3', 'shampoo_1side_kl_lr2.5e-3',
+                  'shampoo_2side_graft', 'sf_factored_r384']:
         lines.append(_abl_row(alg[rname], rname == 'shampoo_2side_kl'))
     lines += [r'\midrule', r'\multicolumn{7}{@{}l}{\textit{Part E: SpikeFlat-KL ($r=256$) second-moment mode and the $P_L{=}P_R{=}I$ control (reference: Dense-$V$)}} \\']
     for rname in ['sf_denseV_r256', 'sf_factored_r256', 'sf_zeroV_r256',
-                  'factored_v_id_lr8e-4', 'factored_v_id_lr1.4e-3', 'factored_v_id_lr2.0e-3']:
+                  'factored_v_id_lr4.5e-4', 'factored_v_id_lr8e-4', 'factored_v_id_lr1.4e-3', 'factored_v_id_lr2.0e-3']:
         lines.append(_abl_row(alg[rname], rname == 'sf_denseV_r256'))
+    return '\n'.join(lines + _table_close())
+
+
+def render_tab_transport_appendix(m: dict[str, Any]) -> str:
+    """Appendix: SpikeFlat-KL sketch-transport and Rayleigh--Ritz variants (417M, 4,000 steps)."""
+    alg = m['exp_417m_algo_4k']
+    cap = (
+        r'\caption{\textbf{SpikeFlat-KL sketch-transport variants (417M, 4{,}000 steps, seed 206, rank 256, factored $V$).} '
+        r'$\Delta$: paired per-window difference to the SpikeFlat-KL row of \Cref{tab:abl_lowrank} (block-bootstrap SE). '
+        r'Columns as in \Cref{tab:abl_tracking}.}'
+    )
+    lines = HEADER + _table_open('3.2pt', '1.12', cap, 'tab:transport_app', ABL_COLSPEC, placement='ht')
+    lines += [
+        r'Configuration & \shortstack{Dev\\CE $\downarrow$} & \shortstack{$\Delta$ vs.\ first\\row (SE)} & '
+        r'\shortstack{Elements\\($\times P_{\mathrm{mat}}$)} & \shortstack{Bytes\\(B/p)} & \shortstack{Opt\\(ms)} & Repairs \\',
+        r'\midrule',
+    ]
+    lines.append(_abl_row(alg['sf_factored_r256'], True))
+    for rname in ['sf_factored_r256_ritz', 'sf_factored_r256_nystrom', 'sf_factored_r256_nystrom_ritz']:
+        lines.append(_abl_row(alg[rname], False))
     return '\n'.join(lines + _table_close())
 
 
@@ -1239,6 +1315,7 @@ def render_tab_systems(m: dict[str, Any]) -> str:
         ('turbosoap_2side', None, '2-sided SOAP (BF16)'),
         ('turbosoap_1side', 'turbosoap_1side', '1-sided SOAP'),
         ('procrustes_1side_p10q50', 'procrustes_1side_p10q50', '1-sided ProcrustesSOAP'),
+        ('shampoo_1side_kl', 'shampoo_1side_kl', '1-sided Coupled KL-Shampoo'),
         ('subspace_l_512', None, r'CoreRes-SOAP (hybrid)'),
         ('subspace_both_512', 'subspace_both_r512', r'CoreRes-SOAP (dual-axis)'),
         ('sf_factored_r512', 'sf_factored_r512', r'SpikeFlat-KL (Fact.-$V$)'),
@@ -1254,7 +1331,8 @@ def render_tab_systems(m: dict[str, Any]) -> str:
         r'\caption{\textbf{Analytical state and extrapolated 1-GPU optimizer time at 1.2B, 7B and 70B parameters.} '
         r'Low-rank methods use rank 512. State elements per matrix parameter are exact (\cref{app:mem_formulas}); GiB is total matrix-optimizer state at 70B. '
         r'Times (s) are ordinary step / refresh step / cycle mean, extrapolated from 2 measured blocks (7B) or 1 block (70B) on one GPU, '
-        r'synthetic gradients, no sharding; ---: not benchmarked. For ProcrustesSOAP the refresh entry is a panel refresh; its full reset every 50 steps is counted in the mean.}'
+        r'synthetic gradients, no sharding; ---: not benchmarked. For ProcrustesSOAP the refresh entry is a panel refresh; its full reset every 50 steps is counted in the mean. '
+        r'The 1-sided Coupled KL-Shampoo row is from a rerun of the benchmark (\cref{tab:timing_app}).}'
     )
     lines = HEADER + _table_open(
         '3.2pt', '1.16', cap, 'tab:systems_mem', r'@{}>{\raggedright\arraybackslash}Xcccc@{}', placement='t')
@@ -1383,6 +1461,7 @@ def main() -> None:
         'tab_abl_lowrank_generated.tex': render_tab_abl_lowrank(manifest),
         'tab_timing_appendix_generated.tex': render_tab_timing_appendix(manifest),
         'tab_wide_appendix_generated.tex': render_tab_wide_appendix(manifest),
+        'tab_transport_appendix_generated.tex': render_tab_transport_appendix(manifest),
         'tab_systems_generated.tex': render_tab_systems(manifest),
         'appendix_per_seed_generated.tex': render_per_seed_appendix(manifest),
     }

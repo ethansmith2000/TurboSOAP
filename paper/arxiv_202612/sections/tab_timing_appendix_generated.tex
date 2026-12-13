@@ -6,7 +6,7 @@
 \footnotesize
 \setlength{\tabcolsep}{4.0pt}
 \renewcommand{\arraystretch}{1.12}
-\caption{\textbf{Optimizer timing detail behind \Cref{tab:124m,tab:417m}} (unloaded 1-GPU steady state, batch 128, after 20 warmup steps). Ordinary: median optimizer time on steps without a basis refresh; Refresh: median on refresh steps (for ProcrustesSOAP four of every five are panel refreshes, so this is a panel refresh; the full reset is counted in the mean); Mean: average over a full refresh cycle; Fwd+bwd: preset median forward+backward time; Est.\ step $=$ Fwd+bwd $+$ Mean.}
+\caption{\textbf{Optimizer timing detail behind \Cref{tab:124m,tab:417m}} (unloaded 1-GPU steady state, batch 128, after 20 warmup steps). Ordinary: median optimizer time on steps without a basis refresh; Refresh: median on refresh steps (for ProcrustesSOAP four of every five are panel refreshes, so this is a panel refresh; the full reset is counted in the mean); Mean: average over a full refresh cycle; Fwd+bwd: preset median forward+backward time; Est.\ step $=$ Fwd+bwd $+$ Mean. The 1-sided Coupled KL-Shampoo rows come from a rerun of the benchmark one day later on the same GPU model; optimizer means of rows measured in both runs agree within $0.5\%$ at 417M and within $5\%$ (at most $2.3$\,ms) at 124M.}
 \label{tab:timing_app}
 \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}Xccccc@{}}
 \toprule
@@ -17,6 +17,7 @@ AdamW (FP32) & 2.9 & --- & 3.0 & 1192 & 1195 \\
 2-sided SOAP (FP32) & 69.4 & 759.5 & 139.2 & 1192 & 1331 \\
 1-sided SOAP & 6.2 & 100.5 & 15.6 & 1192 & 1207 \\
 Dense Coupled KL-Shampoo & 10.7 & 175.8 & 45.6 & 1192 & 1237 \\
+1-sided Coupled KL-Shampoo & 5.7 & 68.4 & 20.7 & 1192 & 1212 \\
 Grafted Shampoo (1-sided) & 12.3 & 75.6 & 25.9 & 1192 & 1217 \\
 SpikeFlat-KL (Fact.-$V, r=384$) & 12.8 & 48.7 & 30.9 & 1192 & 1222 \\
 SpikeFlat-KL (Fact.-$V, r=192$) & 11.7 & 25.7 & 20.0 & 1192 & 1212 \\
@@ -28,6 +29,7 @@ AdamW (FP32) & 8.0 & --- & 8.0 & 2518 & 2526 \\
 1-sided ProcrustesSOAP & 32.3 & 97.5 & 42.5 & 2518 & 2561 \\
 CoreRes-SOAP (hybrid, $r=384$) & 45.5 & 318.1 & 72.6 & 2518 & 2591 \\
 Dense Coupled KL-Shampoo & 67.3 & 1065 & 266.6 & 2518 & 2785 \\
+1-sided Coupled KL-Shampoo & 28.9 & 249.1 & 77.5 & 2518 & 2596 \\
 SpikeFlat-KL (Fact.-$V, r=384$) & 48.7 & 112.9 & 80.9 & 2518 & 2599 \\
 SpikeFlat-KL (Fact.-$V, r=256$) & 41.2 & 80.0 & 60.6 & 2518 & 2579 \\
 \bottomrule

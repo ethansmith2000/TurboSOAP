@@ -6,7 +6,7 @@
 \footnotesize
 \setlength{\tabcolsep}{3.2pt}
 \renewcommand{\arraystretch}{1.16}
-\caption{\textbf{Analytical state and extrapolated 1-GPU optimizer time at 1.2B, 7B and 70B parameters.} Low-rank methods use rank 512. State elements per matrix parameter are exact (\cref{app:mem_formulas}); GiB is total matrix-optimizer state at 70B. Times (s) are ordinary step / refresh step / cycle mean, extrapolated from 2 measured blocks (7B) or 1 block (70B) on one GPU, synthetic gradients, no sharding; ---: not benchmarked. For ProcrustesSOAP the refresh entry is a panel refresh; its full reset every 50 steps is counted in the mean.}
+\caption{\textbf{Analytical state and extrapolated 1-GPU optimizer time at 1.2B, 7B and 70B parameters.} Low-rank methods use rank 512. State elements per matrix parameter are exact (\cref{app:mem_formulas}); GiB is total matrix-optimizer state at 70B. Times (s) are ordinary step / refresh step / cycle mean, extrapolated from 2 measured blocks (7B) or 1 block (70B) on one GPU, synthetic gradients, no sharding; ---: not benchmarked. For ProcrustesSOAP the refresh entry is a panel refresh; its full reset every 50 steps is counted in the mean. The 1-sided Coupled KL-Shampoo row is from a rerun of the benchmark (\cref{tab:timing_app}).}
 \label{tab:systems_mem}
 \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}Xcccc@{}}
 \toprule
@@ -18,6 +18,7 @@ AdamW (BF16 reference) & 2.00 / 2.00 / 2.00 & 255 & --- & --- \\
 2-sided SOAP (BF16) & 7.83 / 7.83 / 9.18 & 1628 & --- & --- \\
 1-sided SOAP & 3.73 / 3.73 / 3.42 & 526 & 0.99 / 8.41 / 1.73 & 21.9 / 197 / 39.4 \\
 1-sided ProcrustesSOAP & 3.73 / 3.73 / 3.42 & 526 & 1.00 / 2.24 / 1.25 & 22.0 / 36.4 / 26.8 \\
+1-sided Coupled KL-Shampoo & 3.59 / 3.59 / 3.12 & 489 & 0.77 / 8.12 / 2.24 & 17.1 / 131 / 39.8 \\
 CoreRes-SOAP (hybrid) & 4.28 / 4.00 / 3.56 & 551 & --- & --- \\
 CoreRes-SOAP (dual-axis) & 2.96 / 2.48 / 2.21 & 295 & 0.48 / 2.26 / 0.66 & 5.63 / 16.9 / 6.73 \\
 SpikeFlat-KL (Fact.-$V$) & 1.87 / 1.44 / 1.20 & 167 & 0.80 / 1.73 / 1.27 & 9.43 / 14.1 / 11.7 \\
