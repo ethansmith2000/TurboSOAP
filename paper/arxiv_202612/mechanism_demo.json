@@ -1,0 +1,30 @@
+{
+  "seed": 20261208,
+  "panel_a_procrustes_transport": {
+    "dim": 64,
+    "k": 16,
+    "procrustes_ok": true,
+    "q_new_orth_err_2": 0.005784040316939354,
+    "tail_diag_t2_mean": 0.9930314421653748,
+    "tail_offdiag_t2_max": 1.065976084646536e-05
+  },
+  "panel_b_spikeflat_woodbury": {
+    "dim": 256,
+    "rank": 32,
+    "r_ext": 40,
+    "eps_rel": 0.001,
+    "tau": 38.827091217041016,
+    "w_mode_1": 0.9999961853027344,
+    "w_mode_r": 15.982227325439453,
+    "oracle_mode_r": 15.982221603393555,
+    "max_head_rel_err": 1.052710255187493e-06
+  },
+  "panel_c_stiefel_vs_bf16_cov": {
+    "dim": 256,
+    "kappa_cov_fp32": 5635165.0,
+    "kappa_q_bf16": 1.0045634508132935,
+    "q_bf16_orth_err_2": 0.0045565287582576275,
+    "bcgs2_ok": true,
+    "bf16_cov_tail_median_rel_err": 70.52377319335938
+  }
+}

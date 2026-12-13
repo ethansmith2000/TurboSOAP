@@ -1,0 +1,94 @@
+\section{Empirical Study}
+\label{sec:experiments}
+
+\subsection{Experimental Setup}
+\label{sec:setup}
+\paragraph{Models, data, and splits.}
+All runs train GPT-style Transformers on FineWeb-Edu 10BT~\citep{penedo2024fineweb} at sequence length $1024$; architecture and schedules are in \cref{app:hparams}. For each seed, every optimizer starts from the same weights and sees the same batches. Learning rates and short ablations use a \emph{development split}; full-horizon models are scored once on a frozen \emph{held-out test split} of $4{,}096$ contiguous windows. At 417M, learning rates were chosen on 1,500-step development grids and frozen for the 32,000-step runs.
+
+\input{sections/tab_124m_generated}
+
+\paragraph{Baselines and uncertainty.}
+Each track is compared with its own full-rank reference: FP32 two-sided SOAP with per-tensor Householder refreshes every 10 steps for Track~I, and Dense Coupled KL-Shampoo (\cref{sec:dense_kl}) for Track~II. Both references are our own implementations and not the papers' released code. The SOAP reference follows the published algorithm in FP32 (at 417M its better learning rate also uses overlap $V$ transport, \cref{sec:full_basis_impl}); Dense Coupled KL-Shampoo is the coupled update with the scale balancing, RMS cap, BF16 momentum, and batched refresh of \cref{sec:dense_kl}. AdamW~\citep{loshchilov2017decoupled} appears in every full-horizon table as a common reference point that gives the within-track differences a scale; we do not compare against other optimizer families. At 124M we also run one-sided Adam-grafted Shampoo as an uncoupled baseline for Track~II. Full-horizon tables report the seed mean $\pm$ SD ($n=3$ at 124M, $n=2$ at 417M); with two seeds, differences of a few thousandths of a nat should be read cautiously.
+
+\paragraph{Cost metrics.}
+\emph{Matrix-optimizer state} excludes embeddings and RMSNorm parameters, which use the same FP32 AdamW in every run. We report it in stored elements per matrix parameter ($\times P_{\mathrm{mat}}$) and in bytes per matrix parameter (B/p); FP32 AdamW is $2.00\times$ and $8.0$\,B/p, and BF16 AdamW would be $4.0$\,B/p. \emph{Optimizer time} is the mean over a refresh cycle on an unloaded GPU, and the \emph{estimated step time} adds the preset's median forward and backward time at batch size 128 (\cref{app:mem_formulas,app:per_seed}). \emph{Time to AdamW loss} is the estimated wall-clock time at which a run's development loss first reaches AdamW's final development loss on the same seed, as a fraction of AdamW's full run. It is interpolated between evaluations inside each run's own cosine schedule, so it summarizes these runs and does not predict a shorter schedule.
+
+\subsection{Full-Horizon Pretraining at 124M and 417M}
+\label{sec:pretraining}
+\input{sections/tab_417m_generated}
+
+\Cref{tab:124m,tab:417m} give held-out results for both scales, and \cref{fig:frontier} plots loss against optimizer-state bytes.
+
+\paragraph{Track I: SOAP.}
+One-sided SOAP matches two-sided SOAP at a fraction of the cost. At 124M the two differ by $0.001$ nats, with $8.9\times$ lower optimizer time for the one-sided version. At 417M one-sided SOAP uses $68\%$ fewer bytes and $6.5\times$ less optimizer time than FP32 two-sided SOAP and finishes $0.0031$ nats below the reference, a difference the size of its own seed SD ($0.0063$ below two-sided SOAP at its grid-chosen rate). Dropping the wide factor therefore buys memory and speed, not quality.
+
+ProcrustesSOAP holds this quality over the full 417M run: it finishes within $0.0027$ nats of one-sided SOAP and $0.0005$ below tuned two-sided SOAP, with $68$ and $47$ rejected panel updates per seed out of roughly $230{,}000$. At this width the panel refresh buys little, since optimizer time falls from $55.5$ to $42.5$\,ms, about $0.5\%$ of the step; its case rests on widths of 4096 and above (\cref{sec:systems}). Hybrid CoreRes-SOAP is $0.0029$ nats behind the reference and costs more than one-sided SOAP.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig1_frontier.pdf}
+  \caption{\textbf{Held-out loss against matrix-optimizer state} (bytes per matrix parameter, log axis; dashed line: BF16 AdamW). The vertical axis is broken because AdamW lies $0.03$--$0.06$ nats above every other method. Error bars are $\pm 1$ SD across seeds; nearby 417M points are offset horizontally by up to $5\%$ for legibility.}
+  \label{fig:frontier}
+\end{figure}
+
+\paragraph{Track II: coupled KL-Shampoo.}
+Dense Coupled KL-Shampoo has the lowest held-out loss at both scales: $0.0561$ nats below AdamW at 124M and $0.0532$ at 417M, and $0.0088$ and $0.0083$ nats below two-sided SOAP (the learning-rate-tuned row at 417M). SpikeFlat-KL approaches it as rank increases. At 417M, rank 384 finishes $0.0102$ nats behind the dense method with about $80\%$ fewer state elements, and rank 256 finishes $0.0138$ behind while storing fewer bytes than BF16 AdamW ($3.8$ against $4.0$\,B/p). On the scale set by AdamW, these are $81\%$ and $74\%$ of the dense method's gain. At 124M, ranks 384 and 192 are $0.0083$ and $0.0132$ nats behind ($85\%$ and $76\%$). No SpikeFlat-KL run needed a sketch repair.
+
+\paragraph{Time to reach AdamW's final loss.}
+Every other optimizer reaches AdamW's final development loss after $77$--$84\%$ of the steps, which in estimated wall-clock time is $0.79$--$0.88\times$ AdamW's run at 124M and $0.83$--$0.96\times$ at 417M. The cheap methods keep nearly all of the step advantage (one-sided SOAP and ProcrustesSOAP need $0.83\times$ at 417M). FP32 two-sided SOAP gives most of it back in optimizer time ($0.95\times$), and Dense Coupled KL-Shampoo needs $0.89\times$ despite the lowest final loss.
+
+\paragraph{Loss during training.}
+The lead over AdamW is not constant: at 417M it is $0.04$--$0.06$ nats at step 4,000, shrinks to $0.013$ nats or less by step 16,000, and reopens to $0.040$--$0.054$ nats by the end (\cref{fig:convergence}, discussed in \cref{app:per_seed}).
+
+\subsection{Diagnostic Ablations at 417M}
+\label{sec:causal_ladder}
+
+The ablations run 4,000 steps on one seed from identical weights and data and report paired differences on the development split (\cref{fig:ladder}, \cref{tab:abl_lowrank}; remaining rows in \cref{tab:abl_tracking}).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig2_ladder.pdf}
+  \caption{\textbf{From FP32 two-sided SOAP to batched one-sided SOAP, one change at a time (417M, 4,000 steps, seed 206).} Points show the change in development loss relative to R0 with $\pm 1$ SE. The columns give optimizer time and state bytes per matrix parameter. The last three rows are panel-refresh variants of two-sided SOAP ($^\ddagger$ run on 4 GPUs with the same global batch). All rows are in \cref{tab:abl_tracking}.}
+  \label{fig:ladder}
+\end{figure}
+
+\input{sections/tab_abl_lowrank_generated}
+
+\paragraph{What makes one-sided SOAP cheap.}
+Overlap transport, BF16 storage, and batched orthogonalization (R1--R3) together change development loss by less than $0.001$ nats while cutting optimizer time $2.2\times$ and bytes by $32\%$. Dropping the MLP-axis factor (R4) brings optimizer time to $58$\,ms and bytes to $9.5$\,B/p. R4 also lowers loss by $0.0047$ nats, but two-sided R3 at $1.4\times$ the learning rate does the same ($-0.0057$), in line with the full-horizon control. A panel refresh on both axes costs $0.001$--$0.002$ nats relative to R0 and reduces optimizer time from $160$ to $96$\,ms.
+
+\paragraph{Subspace iteration against a tangent update.}
+Replacing warm-started subspace iteration in one-sided SOAP with a tangent step and one Newton--Schulz retraction costs $0.0346$ nats when applied every 2 steps, where it is also slower than the baseline, and $0.0500$ nats every 10 steps (\cref{tab:abl_tracking}, Part~B).
+
+\paragraph{Low-rank SOAP on both axes.}
+At the shared learning rate, dual-axis CoreRes-SOAP is $0.0847$ nats worse than the hybrid (\cref{tab:abl_lowrank}, Part~C). Its best result across four learning rates is $0.0430$ nats worse than the hybrid and $0.0486$ worse than SpikeFlat-KL at the same rank, which also stores less. That result is at the highest rate we tried and the sweep is not monotone, so $0.043$ is an upper bound on the tuned gap, not an estimate of it.
+
+\paragraph{Coupled KL-Shampoo controls.}
+Coupled KL-Shampoo is $0.0397$ nats better than uncoupled grafted Shampoo, with no QR repairs against $180$ (Part~D). Adding the factored second moment to the dense method costs $0.0029$ nats; relative to that row, low-rank sketching costs a further $0.0055$ nats at rank 384 and $0.0097$ at rank 256. One-sided Coupled KL-Shampoo is $0.0020$ nats behind the dense method and $0.0079$ ahead of one-sided SOAP at similar state, in a single 4,000-step run that we have not extended to full horizon.
+
+\paragraph{Second moment and whitener.}
+At rank 256 the factored second moment matches the dense one within $0.0006$ nats while saving one full $mn$ buffer, and is $0.0057$ nats better than no second moment (Part~E). Removing the whiteners ($P_L = P_R = I$) leaves a factored-$V$ Adam that is $0.083$ nats worse than SpikeFlat-KL with the same second moment, at the best of three learning rates. That rate was the lowest we tried, so the true gap may be smaller, but it is an order of magnitude larger than any difference among the SpikeFlat-KL variants: the gain comes from the coupled whitener, not from the second-moment wrapper.
+
+\paragraph{A wider model.}
+In a preliminary 1,500-step run on a 915M model with $d_{\mathrm{model}} = 4096$ (\cref{tab:wide_app}), ProcrustesSOAP lowers one-sided SOAP's optimizer time $1.39\times$, from $215.5$ to $155.3$\,ms, at $+0.0031$ development loss and with no rejected panel updates.
+
+\subsection{State and Refresh Cost at Larger Widths}
+\label{sec:systems}
+\Cref{tab:systems_mem} gives exact state counts for 1.2B, 7B, and 70B presets and optimizer times extrapolated from one or two measured blocks on a single GPU with synthetic gradients. These are cost estimates only; we have no loss measurements above 915M.
+
+\paragraph{State.}
+At 70B widths FP32 two-sided SOAP would need $9.18\times$ elements ($2{,}341$\,GiB), and one-sided SOAP and ProcrustesSOAP $3.42\times$ ($526$\,GiB). SpikeFlat-KL at rank 512 stores no $d^2$ factor and no dense second moment; its state falls from $1.87\times$ at 1.2B to $1.20\times$ at 70B, or $167$\,GiB against $255$\,GiB for BF16 AdamW ($35\%$ fewer bytes).
+
+\input{sections/tab_systems_generated}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig3_systems.pdf}
+  \caption{\textbf{Refresh cost and projected 70B cost.} (a)~Median time of one refresh of a synthetic factor of width $d$: the panel refresh is faster than both full-basis methods from $d = 1536$, and the thin sketch refresh is fastest at every width. (b)~Extrapolated mean optimizer time at 70B against matrix-optimizer state (one measured block $\times$ 80 layers, one GPU, synthetic gradients, no sharding); the shaded region is below BF16 AdamW's 255\,GiB.}
+  \label{fig:systems}
+\end{figure}
+
+\paragraph{Time.}
+Full-width refreshes dominate one-sided SOAP at these sizes. A ProcrustesSOAP panel refresh is $3.8\times$ shorter than a full refresh at 7B and $5.4\times$ shorter at 70B; with its full reset every 50 steps included, mean optimizer time at 70B falls from $39.4$ to $26.8$\,s. SpikeFlat-KL averages $11.7$\,s at 70B and AdamW $1.27$\,s. For a single matrix of width 8192 (\cref{fig:systems}a), a panel refresh takes $11.0$\,ms against $117.2$\,ms for Householder QR and $88.2$\,ms for batched block orthogonalization, and a thin sketch refresh takes $2.1$\,ms.
+

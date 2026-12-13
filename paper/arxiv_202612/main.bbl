@@ -1,0 +1,308 @@
+\begin{thebibliography}{43}
+\providecommand{\natexlab}[1]{#1}
+\providecommand{\url}[1]{\texttt{#1}}
+\expandafter\ifx\csname urlstyle\endcsname\relax
+  \providecommand{\doi}[1]{doi: #1}\else
+  \providecommand{\doi}{doi: \begingroup \urlstyle{rm}\Url}\fi
+
+\bibitem[Ahn et~al.(2025)Ahn, Xu, Abreu, and Langford]{ahn2025dion}
+K.~Ahn, B.~Xu, N.~Abreu, and J.~Langford.
+\newblock {Dion}: Distributed orthonormalized updates.
+\newblock arXiv preprint arXiv:2504.05295, 2025.
+
+\bibitem[Ainslie et~al.(2023)Ainslie, Lee-Thorp, de~Jong, Zemlyanskiy,
+  Lebr{\'o}n, and Sanghai]{ainslie2023gqa}
+J.~Ainslie, J.~Lee-Thorp, M.~de~Jong, Y.~Zemlyanskiy, F.~Lebr{\'o}n, and
+  S.~Sanghai.
+\newblock {GQA}: Training generalized multi-query transformer models from
+  multi-head checkpoints.
+\newblock In \emph{Proceedings of the 2023 Conference on Empirical Methods in
+  Natural Language Processing (EMNLP)}, 2023.
+
+\bibitem[Amsel et~al.(2025)Amsel, Persson, Musco, and
+  Gower]{amsel2025polarexpress}
+N.~Amsel, D.~Persson, C.~Musco, and R.~M. Gower.
+\newblock The {Polar Express}: Optimal matrix sign methods and their
+  application to the {Muon} algorithm.
+\newblock arXiv preprint arXiv:2505.16932, 2025.
+
+\bibitem[Anil et~al.(2020)Anil, Gupta, Koren, Regan, and
+  Singer]{anil2020scalable}
+R.~Anil, V.~Gupta, T.~Koren, K.~Regan, and Y.~Singer.
+\newblock Scalable second order optimization for deep learning.
+\newblock arXiv preprint arXiv:2002.09018, 2020.
+
+\bibitem[Ansel et~al.(2024)Ansel, Yang, He, Gimelshein, Jain, Voznesensky, Bao,
+  Bell, Berard, Burovski, et~al.]{ansel2024pytorch}
+J.~Ansel, E.~Yang, H.~He, N.~Gimelshein, A.~Jain, M.~Voznesensky, B.~Bao,
+  P.~Bell, D.~Berard, E.~Burovski, et~al.
+\newblock {PyTorch} 2: Faster machine learning through dynamic {Python}
+  bytecode transformation and graph compilation.
+\newblock In \emph{Proceedings of the 29th {ACM} International Conference on
+  Architectural Support for Programming Languages and Operating Systems, Volume
+  2}, ASPLOS '24, pages 929--947. ACM, 2024.
+\newblock \doi{10.1145/3620665.3640366}.
+
+\bibitem[Araki(1990)]{araki1990lieb}
+H.~Araki.
+\newblock On an inequality of {Lieb} and {Thirring}.
+\newblock \emph{Letters in Mathematical Physics}, 19\penalty0 (2):\penalty0
+  167--170, 1990.
+
+\bibitem[Dao(2024)]{dao2023flashattention2}
+T.~Dao.
+\newblock {FlashAttention-2}: Faster attention with better parallelism and work
+  partitioning.
+\newblock In \emph{International Conference on Learning Representations
+  (ICLR)}, 2024.
+
+\bibitem[Dehghani et~al.(2023)Dehghani, Djolonga, Mustafa, Padlewski, Heek,
+  Gilmer, Steiner, Caron, Geirhos, Alabdulmohsin, et~al.]{dehghani2023scaling}
+M.~Dehghani, J.~Djolonga, B.~Mustafa, P.~Padlewski, J.~Heek, J.~Gilmer,
+  A.~Steiner, M.~Caron, R.~Geirhos, I.~Alabdulmohsin, et~al.
+\newblock Scaling vision {Transformers} to 22 billion parameters.
+\newblock arXiv preprint arXiv:2302.05442, 2023.
+
+\bibitem[Eschenhagen et~al.(2025)Eschenhagen, Defazio, Lee, Turner, and
+  Shi]{eschenhagen2025purifying}
+R.~Eschenhagen, A.~Defazio, T.-H. Lee, R.~E. Turner, and H.-J.~M. Shi.
+\newblock Purifying {Shampoo}: Investigating {Shampoo}'s heuristics by
+  decomposing its preconditioner.
+\newblock arXiv preprint arXiv:2506.03595, 2025.
+
+\bibitem[Feinberg et~al.(2023)Feinberg, Chen, Sun, Anil, and
+  Hazan]{feinberg2023sketchy}
+V.~Feinberg, X.~Chen, Y.~J. Sun, R.~Anil, and E.~Hazan.
+\newblock {Sketchy}: Memory-efficient adaptive regularization with frequent
+  directions.
+\newblock In \emph{Advances in Neural Information Processing Systems
+  (NeurIPS)}, 2023.
+
+\bibitem[Fukaya et~al.(2020)Fukaya, Kannan, Nakatsukasa, Yamamoto, and
+  Yanagisawa]{fukaya2020shifted}
+T.~Fukaya, R.~Kannan, Y.~Nakatsukasa, Y.~Yamamoto, and Y.~Yanagisawa.
+\newblock Shifted {Cholesky} {QR} for computing the {QR} factorization of
+  ill-conditioned matrices.
+\newblock \emph{SIAM Journal on Scientific Computing}, 42\penalty0
+  (1):\penalty0 A477--A503, 2020.
+\newblock \doi{10.1137/18M1218212}.
+
+\bibitem[George et~al.(2018)George, Laurent, Bouthillier, Ballas, and
+  Vincent]{george2018fast}
+T.~George, C.~Laurent, X.~Bouthillier, N.~Ballas, and P.~Vincent.
+\newblock Fast approximate natural gradient descent in a {Kronecker}-factored
+  eigenbasis.
+\newblock arXiv preprint arXiv:1806.03884, 2018.
+
+\bibitem[Gupta et~al.(2018)Gupta, Koren, and Singer]{gupta2018shampoo}
+V.~Gupta, T.~Koren, and Y.~Singer.
+\newblock {Shampoo}: Preconditioned stochastic tensor optimization.
+\newblock In \emph{Proceedings of the 35th International Conference on Machine
+  Learning (ICML)}, 2018.
+
+\bibitem[Jalby and Philippe(1991)]{jalby1991stability}
+W.~Jalby and B.~Philippe.
+\newblock Stability analysis and improvement of the block {Gram--Schmidt}
+  algorithm.
+\newblock \emph{SIAM Journal on Scientific and Statistical Computing},
+  12\penalty0 (5):\penalty0 1058--1073, 1991.
+\newblock \doi{10.1137/0912056}.
+
+\bibitem[Jordan et~al.(2024)Jordan, Jin, Boza, You, Cesista, Newhouse, and
+  Bernstein]{jordan2024muon}
+K.~Jordan, Y.~Jin, V.~Boza, J.~You, F.~Cesista, L.~Newhouse, and J.~Bernstein.
+\newblock {Muon}: An optimizer for hidden layers in neural networks.
+\newblock Blog post, 8 December 2024, 2024.
+\newblock URL \url{https://kellerjordan.github.io/posts/muon/}.
+
+\bibitem[Kalamkar et~al.(2019)Kalamkar, Mudigere, Mellempudi, Das, Banerjee,
+  Avancha, Vooturi, Jammalamadaka, Huang, Yuen, Yang, Park, Heinecke,
+  Georganas, Srinivasan, Kundu, Smelyanskiy, Kaul, and
+  Dubey]{kalamkar2019study}
+D.~Kalamkar, D.~Mudigere, N.~Mellempudi, D.~Das, K.~Banerjee, S.~Avancha, D.~T.
+  Vooturi, N.~Jammalamadaka, J.~Huang, H.~Yuen, J.~Yang, J.~Park, A.~Heinecke,
+  E.~Georganas, S.~Srinivasan, A.~Kundu, M.~Smelyanskiy, B.~Kaul, and P.~Dubey.
+\newblock A study of {BFLOAT16} for deep learning training.
+\newblock arXiv preprint arXiv:1905.12322, 2019.
+
+\bibitem[Kingma and Ba(2015)]{kingma2014adam}
+D.~P. Kingma and J.~Ba.
+\newblock {Adam}: A method for stochastic optimization.
+\newblock In \emph{International Conference on Learning Representations
+  (ICLR)}, 2015.
+
+\bibitem[Li(2018)]{li2018psgd}
+X.-L. Li.
+\newblock Preconditioned stochastic gradient descent.
+\newblock \emph{IEEE Transactions on Neural Networks and Learning Systems},
+  29\penalty0 (5):\penalty0 1454--1466, 2018.
+
+\bibitem[Lin et~al.(2026)Lin, Lowe, Dangel, Eschenhagen, Xu, and
+  Grosse]{lin2025klshampoo}
+W.~Lin, S.~C. Lowe, F.~Dangel, R.~Eschenhagen, Z.~Xu, and R.~B. Grosse.
+\newblock Understanding and improving {Shampoo} and {SOAP} via
+  {Kullback-Leibler} minimization.
+\newblock In \emph{International Conference on Learning Representations
+  (ICLR)}, 2026.
+
+\bibitem[Liu et~al.(2025)Liu, Su, Yao, Jiang, Lai, Du, Qin, Xu, Lu, Yan,
+  et~al.]{liu2025muonscalable}
+J.~Liu, J.~Su, X.~Yao, Z.~Jiang, G.~Lai, Y.~Du, Y.~Qin, W.~Xu, E.~Lu, J.~Yan,
+  et~al.
+\newblock {Muon} is scalable for {LLM} training.
+\newblock arXiv preprint arXiv:2502.16982, 2025.
+
+\bibitem[Liu et~al.(2026)Liu, Xu, Zhang, Kang, Li, Liang, Chen, and
+  Zhao]{liu2025cosmos}
+L.~Liu, Z.~Xu, Z.~Zhang, H.~Kang, Z.~Li, C.~Liang, W.~Chen, and T.~Zhao.
+\newblock {COSMOS}: A hybrid adaptive optimizer for memory-efficient training
+  of {LLMs}.
+\newblock In \emph{International Conference on Learning Representations
+  (ICLR)}, 2026.
+
+\bibitem[Loshchilov and Hutter(2019)]{loshchilov2017decoupled}
+I.~Loshchilov and F.~Hutter.
+\newblock Decoupled weight decay regularization.
+\newblock In \emph{International Conference on Learning Representations
+  (ICLR)}, 2019.
+
+\bibitem[Milligan et~al.(2026)Milligan, Xu, Lacoste-Julien, Dangel, and
+  Lin]{milligan2026reparametrizing}
+A.~Milligan, Z.~Xu, S.~Lacoste-Julien, F.~Dangel, and W.~Lin.
+\newblock Reparametrizing {Shampoo} and {SOAP} for subspace basis updates and
+  {BFloat16} storage.
+\newblock arXiv preprint arXiv:2605.26327, 2026.
+
+\bibitem[Nakatsukasa et~al.(2010)Nakatsukasa, Bai, and
+  Gygi]{nakatsukasa2010qdwh}
+Y.~Nakatsukasa, Z.~Bai, and F.~Gygi.
+\newblock Optimizing {Halley}'s iteration for computing the matrix polar
+  decomposition.
+\newblock \emph{SIAM Journal on Matrix Analysis and Applications}, 31\penalty0
+  (5):\penalty0 2700--2720, 2010.
+\newblock \doi{10.1137/090774999}.
+
+\bibitem[Nam and Ahn(2026)]{nam2026foam}
+K.~Nam and S.~Ahn.
+\newblock {FOAM}: Frequency and operator error-based adaptive damping method
+  for reducing staleness-oriented error for {Shampoo}.
+\newblock arXiv preprint arXiv:2606.02365, 2026.
+
+\bibitem[Oja(1982)]{oja1982simplified}
+E.~Oja.
+\newblock Simplified neuron model as a principal component analyzer.
+\newblock \emph{Journal of Mathematical Biology}, 15\penalty0 (3):\penalty0
+  267--273, 1982.
+\newblock \doi{10.1007/BF00275687}.
+
+\bibitem[Penedo et~al.(2024)Penedo, Kydl{\'\i}{\v{c}}ek, Ben~Allal, Lozhkov,
+  Mitchell, Raffel, Von~Werra, and Wolf]{penedo2024fineweb}
+G.~Penedo, H.~Kydl{\'\i}{\v{c}}ek, L.~Ben~Allal, A.~Lozhkov, M.~Mitchell,
+  C.~Raffel, L.~Von~Werra, and T.~Wolf.
+\newblock The {FineWeb} datasets: Decanting the web for the finest text data at
+  scale.
+\newblock In \emph{Advances in Neural Information Processing Systems (NeurIPS),
+  Datasets and Benchmarks Track}, 2024.
+
+\bibitem[Press and Wolf(2016)]{press2016using}
+O.~Press and L.~Wolf.
+\newblock Using the output embedding to improve language models.
+\newblock arXiv preprint arXiv:1608.05859, 2016.
+
+\bibitem[Shazeer(2020)]{shazeer2020glu}
+N.~Shazeer.
+\newblock {GLU} variants improve {Transformer}.
+\newblock arXiv preprint arXiv:2002.05202, 2020.
+
+\bibitem[Shazeer and Stern(2018)]{shazeer2018adafactor}
+N.~Shazeer and M.~Stern.
+\newblock {Adafactor}: Adaptive learning rates with sublinear memory cost.
+\newblock In \emph{Proceedings of the 35th International Conference on Machine
+  Learning (ICML)}, 2018.
+
+\bibitem[Shi et~al.(2023)Shi, Lee, Iwasaki, Gallego-Posada, Li, Rangadurai,
+  Mudigere, and Rabbat]{shi2023distributed}
+H.-J.~M. Shi, T.-H. Lee, S.~Iwasaki, J.~Gallego-Posada, Z.~Li, K.~Rangadurai,
+  D.~Mudigere, and M.~Rabbat.
+\newblock A distributed data-parallel {PyTorch} implementation of the
+  distributed {Shampoo} optimizer for training neural networks at-scale.
+\newblock arXiv preprint arXiv:2309.06497, 2023.
+
+\bibitem[Su et~al.(2021)Su, Lu, Pan, Murtadha, Wen, and Liu]{su2021roformer}
+J.~Su, Y.~Lu, S.~Pan, A.~Murtadha, B.~Wen, and Y.~Liu.
+\newblock {RoFormer}: Enhanced {Transformer} with rotary position embedding.
+\newblock arXiv preprint arXiv:2104.09864, 2021.
+
+\bibitem[Sun and Wei(2026)]{sun2026proklshampoo}
+R.~Sun and E.~Wei.
+\newblock {Pro-KLShampoo}: Projected {KL-Shampoo} with whitening recovered by
+  orthogonalization.
+\newblock arXiv preprint arXiv:2605.06316, 2026.
+
+\bibitem[Tipping and Bishop(1999)]{tipping1999ppca}
+M.~E. Tipping and C.~M. Bishop.
+\newblock Probabilistic principal component analysis.
+\newblock \emph{Journal of the Royal Statistical Society: Series B (Statistical
+  Methodology)}, 61\penalty0 (3):\penalty0 611--622, 1999.
+
+\bibitem[Vaswani et~al.(2017)Vaswani, Shazeer, Parmar, Uszkoreit, Jones, Gomez,
+  Kaiser, and Polosukhin]{vaswani2017attention}
+A.~Vaswani, N.~Shazeer, N.~Parmar, J.~Uszkoreit, L.~Jones, A.~N. Gomez,
+  L.~Kaiser, and I.~Polosukhin.
+\newblock Attention is all you need.
+\newblock In \emph{Advances in Neural Information Processing Systems
+  (NeurIPS)}, 2017.
+
+\bibitem[Vyas et~al.(2025)Vyas, Morwani, Zhao, Kwun, Shapira, Brandfonbrener,
+  Janson, and Kakade]{vyas2024soap}
+N.~Vyas, D.~Morwani, R.~Zhao, M.~Kwun, I.~Shapira, D.~Brandfonbrener,
+  L.~Janson, and S.~Kakade.
+\newblock {SOAP}: Improving and stabilizing {Shampoo} using {Adam}.
+\newblock In \emph{International Conference on Learning Representations
+  (ICLR)}, 2025.
+
+\bibitem[Wang et~al.(2024)Wang, Zhou, Li, and Huang]{wang2024fourbit}
+S.~Wang, P.~Zhou, J.~Li, and H.~Huang.
+\newblock 4-bit {Shampoo} for memory-efficient network training.
+\newblock arXiv preprint arXiv:2405.18144, 2024.
+
+\bibitem[Yang(1995)]{yang1995projection}
+B.~Yang.
+\newblock Projection approximation subspace tracking.
+\newblock \emph{IEEE Transactions on Signal Processing}, 43\penalty0
+  (1):\penalty0 95--107, 1995.
+\newblock \doi{10.1109/78.365290}.
+
+\bibitem[Yu et~al.(2026)Yu, Heo, Yun, and Han]{yu2026foam}
+J.~Yu, B.~Heo, S.~Yun, and D.~Han.
+\newblock Factored one-sided {Adam}-moment for practical and scalable {SOAP}.
+\newblock arXiv preprint arXiv:2611.16905, 2026.
+
+\bibitem[Zhang et~al.(2026)Zhang, Keigwin, Pai, and Dewulf]{zhang2026okls}
+A.~Zhang, B.~Keigwin, D.~Pai, and A.~Dewulf.
+\newblock Online {KL} {Shampoo} ({OKLS}).
+\newblock Tilde Research blog post, 2026.
+\newblock URL \url{https://blog.tilderesearch.com/blog/online-kl-shampoo}.
+
+\bibitem[Zhang and Sennrich(2019)]{zhang2019root}
+B.~Zhang and R.~Sennrich.
+\newblock Root mean square layer normalization.
+\newblock In \emph{Advances in Neural Information Processing Systems
+  (NeurIPS)}, 2019.
+
+\bibitem[Zhao et~al.(2024)Zhao, Zhang, Chen, Wang, Anandkumar, and
+  Tian]{zhao2024galore}
+J.~Zhao, Z.~Zhang, B.~Chen, Z.~Wang, A.~Anandkumar, and Y.~Tian.
+\newblock {GaLore}: Memory-efficient {LLM} training by gradient low-rank
+  projection.
+\newblock In \emph{Proceedings of the 41st International Conference on Machine
+  Learning (ICML)}, 2024.
+
+\bibitem[Zhu et~al.(2024)Zhu, Zhang, Cong, Liu, Park, Chandra, Long, Pan, Wang,
+  and Lee]{zhu2024apollo}
+H.~Zhu, Z.~Zhang, W.~Cong, X.~Liu, S.~Park, V.~Chandra, B.~Long, D.~Z. Pan,
+  Z.~Wang, and J.~Lee.
+\newblock {APOLLO}: {SGD}-like memory, {AdamW}-level performance.
+\newblock arXiv preprint arXiv:2412.05270, 2024.
+
+\end{thebibliography}

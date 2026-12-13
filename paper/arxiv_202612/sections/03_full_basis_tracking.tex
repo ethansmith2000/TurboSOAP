@@ -1,0 +1,119 @@
+\section{Track I: Basis Tracking in SOAP}
+\label{sec:track1_soap}
+
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4.0pt}
+\renewcommand{\arraystretch}{1.22}
+\caption{\textbf{Methods studied.} For an $m \times n$ matrix and a tracked axis of width $d$: $d_{\mathrm{cap}}$ is the largest axis that gets a basis, $k$ is the ProcrustesSOAP panel width, $r$ is the sketch rank, and $s = \min(d, r + 32)$ is the oversampled sketch width.}
+\label{tab:overview}
+\begin{tabularx}{\linewidth}{@{}
+  >{\raggedright\arraybackslash}p{0.20\linewidth}
+  >{\raggedright\arraybackslash}p{0.24\linewidth}
+  >{\raggedright\arraybackslash}p{0.26\linewidth}
+  >{\raggedright\arraybackslash}X@{}}
+\toprule
+Method & Tracked basis & Refresh and cost & Moment transport \\
+\midrule
+\multicolumn{4}{@{}l}{\textit{Track I: SOAP (moments in the rotated basis)}} \\
+Two-sided and one-sided SOAP & Full $d \times d$ on each axis with $d \le d_{\mathrm{cap}}$ (one-sided: $d_{\mathrm{model}}$ only) & Block orthogonalization every 10 steps; $O(d^3)$ & Permutation or overlap $T \odot T$; $O(mn\,d_{\mathrm{model}})$ when one-sided \\
+ProcrustesSOAP & Full $d \times d$; only the leading $k$ columns are refreshed & Panel refresh every 10 steps, $O(d^2 k)$; full reset every 50 steps & Rank-$k$ update of $M'$, diagonal-tail map for $V'$; $O(mnk)$ \\
+CoreRes-SOAP & Full on $d_{\mathrm{model}}$; rank-$r$ sketch on $d_{\mathrm{ff}}$ & Thin orthogonalization of the sketch; $O(d_{\mathrm{ff}} s^2)$ & Core plus orthogonal residual; $O(mn(d_{\mathrm{model}} + s))$ \\
+\midrule
+\multicolumn{4}{@{}l}{\textit{Track II: coupled KL-Shampoo (moments in parameter coordinates)}} \\
+Dense Coupled KL-Shampoo & Full $d \times d$ on both axes (one-sided: $d_{\mathrm{model}}$ only) & Block orthogonalization every 5 steps; $O(d^3)$ & None \\
+SpikeFlat-KL & Rank-$r$ sketch on both axes, plus a flat tail & Thin orthogonalization every 2 steps; $O(d s^2)$ per axis & None for moments; the sketch is re-expressed in $O(d s^2)$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+SOAP's public implementation already tracks a warm-started basis. We push this in three steps while the moments stay in the rotated basis: a full basis on fewer axes (\cref{sec:full_basis_impl}), a partial refresh (\cref{sec:procrustes}), and a low-rank basis (\cref{sec:coreres}). \Cref{tab:overview} summarizes all methods.
+
+\subsection{The Shared Refresh: Warm-Started Subspace Iteration}
+\label{sec:warm_basis}
+For an $m \times n$ weight matrix $W$ with gradient $G_t$, SOAP~\citep{vyas2024soap} accumulates left and right gradient covariances $C_L \in \R^{m \times m}$ and $C_R \in \R^{n \times n}$, tracks their orthonormal eigenbases $Q_L$ and $Q_R$, and runs Adam on the rotated gradient:
+\begin{equation}
+  G'_t = Q_{L}^\top G_t Q_{R}, \qquad
+  M'_t = \beta_1 M'_{t-1} + (1 - \beta_1) G'_t, \qquad
+  V'_t = \beta_2 V'_{t-1} + (1 - \beta_2) (G'_t \odot G'_t).
+\end{equation}
+To refresh a basis $Q_{\mathrm{old}}$ against the current factor $C_t$, SOAP takes one step of subspace iteration warm-started from $Q_{\mathrm{old}}$:
+\begin{equation}
+  Z_t = C_t Q_{\mathrm{old}}, \qquad
+  \pi = \operatorname{argsort}_{\downarrow}\!\big(\diag(Q_{\mathrm{old}}^\top Z_t)\big), \qquad
+  Q_{\mathrm{new}} = \mathrm{QR}\!\big(Z_t[:, \pi]\big).
+  \label{eq:subspace_iter}
+\end{equation}
+Because $C_t$ has changed little since the last refresh, one multiplication by $C_t$ pulls $Q_{\mathrm{old}}$ most of the way toward the current eigenvectors, and the sort keeps the columns ordered by estimated eigenvalue. The step handles large rotations and eigenvalue crossings without a step size. Every method in this paper uses it, on a full basis, a leading panel, or a thin sketch.
+
+The alternative we tested, a clamped skew-symmetric tangent step $\tilde Q = Q_{\mathrm{old}}(I + A)$ with one Newton--Schulz retraction, is $0.035$--$0.050$ nats worse inside one-sided SOAP at 417M (\cref{sec:causal_ladder}); we did not test it in the other methods.
+
+\subsection{Full Tracking: Batched One-Sided SOAP}
+\label{sec:full_basis_impl}
+
+\paragraph{Dropping the wide factor.}
+\emph{One-sided SOAP} sets $d_{\mathrm{cap}} = d_{\mathrm{model}}$: attention projections keep both bases, and MLP matrices keep a basis on the $d_{\mathrm{model}}$ axis and use $Q = I$ on the $d_{\mathrm{ff}}$ axis. This removes every $d_{\mathrm{ff}}^2$ buffer~\citep{vyas2024soap}.
+
+\paragraph{Moment transport.}
+Write $T_L = Q_{L,\mathrm{new}}^\top Q_{L,\mathrm{old}}$ and $T_R = Q_{R,\mathrm{new}}^\top Q_{R,\mathrm{old}}$. The public implementation keeps the first moment in parameter coordinates and permutes $V'$ by $\pi$. Ours keeps $M'$ rotated, $M'_{\mathrm{new}} = T_L M'_{\mathrm{old}} T_R^\top$, and moves $V'$ either by the same permutation or by the overlap map
+\begin{equation}
+  V'_{\mathrm{new}} = (T_L \odot T_L)\, V'_{\mathrm{old}}\, (T_R \odot T_R)^\top .
+  \label{eq:dense_transport}
+\end{equation}
+With a full basis refreshed every 10 steps the two give the same loss (\cref{sec:causal_ladder}); the overlap form is the one that extends to partial refreshes (\cref{sec:procrustes}).
+
+\paragraph{Batching and precision.}
+Instead of Householder QR on one tensor at a time, we orthogonalize same-shape layers as one batch with block Gram--Schmidt~\citep{jalby1991stability} and shifted Cholesky-QR~\citep{fukaya2020shifted}, and redo the rare failures with Householder QR. Covariances stay in FP32, while bases and moments are stored in BF16~\citep{kalamkar2019study}: rounding destroys the small eigenvalues of an ill-conditioned covariance, but an orthonormal basis has all singular values equal to one (\cref{fig:mech_soap}b). Details are in \cref{app:batched}. We regard both as implementation work that makes the SOAP baselines fair, not as an algorithmic contribution.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.84\textwidth]{fig_mech_soap.pdf}
+  \caption{\textbf{Two numerical checks on synthetic matrices.} (a)~Squared overlap $T \odot T$ between the old and new basis after one ProcrustesSOAP panel refresh ($d=64$, $k=16$). The tail block is diagonal to within $1.1 \times 10^{-5}$, which is why $V'$ can be transported in $O(mnk)$. (b)~A covariance with condition number $5.6 \times 10^{6}$ ($d=256$) loses its small eigenvalues when rounded to BF16, while its orthonormal basis stored in BF16 keeps $\kappa(Q) = 1.005$.}
+  \label{fig:mech_soap}
+\end{figure}
+
+\subsection{Partial Tracking: ProcrustesSOAP}
+\label{sec:procrustes}
+
+One-sided SOAP still refreshes a full $d_{\mathrm{model}} \times d_{\mathrm{model}}$ basis at $O(d_{\mathrm{model}}^3)$ cost, which dominates optimizer time once $d_{\mathrm{model}} \ge 4096$ (\cref{tab:systems_mem}). When the curvature spectrum is heavy-tailed, most of the rotation between refreshes happens in the leading eigenspace. \emph{ProcrustesSOAP} therefore refreshes only a leading panel $Q_1 \in \R^{d \times k}$ with $k = d/8$ every 10 steps, at $O(d^2 k)$ cost, moves the tail $Q_2 \in \R^{d \times (d-k)}$ only as much as orthogonality requires, and resets with a full refresh every 50 steps (pseudocode in \cref{app:procrustes_details}).
+\begin{enumerate}[leftmargin=1.5em,itemsep=2pt,topsep=3pt]
+  \item \textbf{Refresh the leading panel.} Order the columns of $Q_{\mathrm{old}} = [Q_1, Q_2]$ by the row sums $\alpha_i = \sum_j V'_{ij}$, form $Z_1 = C_t Q_1$, and orthonormalize it with Cholesky-QR in FP32 to get $U_1 \in \Stiefel(d, k)$. The score is free and approximates a Rayleigh quotient: $\sum_j (G'_{t,ij})^2 = q_{L,i}^\top G_t G_t^\top q_{L,i}$ whenever $Q_R$ is orthogonal, and $V'$ is a running average of those squares.
+  \item \textbf{Align the panel and complete the tail.} Among orthonormal bases of $\operatorname{col}(U_1)$, the one closest to $Q_1$ solves an orthogonal Procrustes problem whose solution is the polar factor $R_p = \poly(M_o)$ of the overlap $M_o = Q_1^\top U_1$. With $S_0 = R_p^\top M_o$ and $X = Q_2^\top U_1 \in \R^{(d-k) \times k}$,
+  \begin{equation}
+  \begin{aligned}
+    W_1 &= X \big(I_k + \sym(S_0)\big)^{-1}, &
+    P_c &= U_1 + Q_1 R_p, \\
+    Q_{2,\mathrm{new}} &= Q_2 - P_c W_1^\top, &
+    Q_{\mathrm{new}} &= [U_1, Q_{2,\mathrm{new}}].
+  \end{aligned}
+  \end{equation}
+  In exact arithmetic with $S_0$ symmetric positive semidefinite, $U_1^\top Q_{2,\mathrm{new}} = 0$ and $Q_{2,\mathrm{new}}^\top Q_{2,\mathrm{new}} = I_{d-k}$.
+  \item \textbf{Transport the moments in $O(mnk)$.} $M'$ follows the rank-$k$ change in the basis. $V'$ uses the exact squared overlaps for the head and cross blocks, $T_{12} = X^\top$ and $T_{21} = -X R_p^\top$, and a diagonal map $d_{\mathrm{tail},j} = \max(0, 1 - \|X_{j,:}\|_2^2)$ for the tail, which conserves total mass (\cref{fig:mech_soap}a):
+  \begin{equation}
+    V'_{2,\mathrm{new}} = d_{\mathrm{tail}} \odot V'_{2,\mathrm{old}} + (T_{21} \odot T_{21})\, V'_{1,\mathrm{old}}.
+  \end{equation}
+\end{enumerate}
+
+\paragraph{Computing the polar factor.}
+In the first 1,000 steps of a 124M run, the median singular value of the overlap $M_o$ is $0.995$, but about $1\%$ of refreshes contain singular values below $0.1$, as small as $3\times 10^{-4}$, which fixed-coefficient Newton--Schulz iterations and BF16 arithmetic do not resolve; these small values come from rounding in the refresh arithmetic and not from the subspaces (\cref{app:procrustes_details}). We therefore compute $R_p$ in FP32 with eight steps of Polar Express~\citep{amsel2025polarexpress}, and accept a panel update only if $\frac{1}{2}\fnorm{S_0 - S_0^\top} < 10^{-2}$, which bounds $\opnorm{U_1^\top Q_{2,\mathrm{new}}}$; a rejected matrix keeps its old basis and moments until the next reset. Fewer than $0.03\%$ of panel updates were rejected in the 417M runs (\cref{app:procrustes_details}).
+
+\subsection{Low-Rank Tracking Inside SOAP: CoreRes-SOAP}
+\label{sec:coreres}
+
+ProcrustesSOAP still stores a dense $d_{\mathrm{model}} \times d_{\mathrm{model}}$ factor. \emph{CoreRes-SOAP} tests whether SOAP can keep only $O(dr)$ per factor. It tracks a thin basis $Q \in \Stiefel(d, s)$ with $s = \min(d, r + 32)$ and a running sketch $Y_t \in \R^{d \times s}$ that approximates $C_t Q$. A refresh sorts the columns by $q_i^\top y_i$, orthonormalizes the sketch to get $U$, and re-expresses the sketch in the new basis, $Y_{\mathrm{new}} = \mathcal{T}_Y(Y) = Y (Q^\top U)$.
+
+\begin{lemma}[One-step sketch transport residual]
+\label{lem:transport}
+Let $Q, U \in \Stiefel(d, s)$ have largest principal angle $\theta_{\max}$, and suppose $Y = C Q + E$ for any $C \in \R^{d \times d}$ and $E \in \R^{d \times s}$. Then
+\begin{equation}
+  \opnorm{Y Q^\top U - C U} \le \opnorm{E} + \opnorm{C (I_d - Q Q^\top)} \sin \theta_{\max}.
+\end{equation}
+\end{lemma}
+\noindent The proof is a triangle inequality (\cref{app:proofs}). When $Q$ spans the top-$s$ eigenspace, the error scales with $\lambda_{s+1}$ and not with $\lambda_1$. The bound covers one refresh and ignores accumulation and rounding.
+
+\paragraph{One compressed axis.}
+In \emph{hybrid} CoreRes-SOAP the $d_{\mathrm{model}}$ axis keeps a full basis and the $d_{\mathrm{ff}}$ axis uses the thin sketch. Rotated Adam runs on a projected $d_{\mathrm{model}} \times r$ core and a second Adam on the residual orthogonal to the sketch (\cref{app:mem_formulas}). Every direction of $W$ is still rotated along the $d_{\mathrm{model}}$ axis, and the method finishes within $0.003$ nats of tuned two-sided SOAP at 417M (\cref{tab:417m}).
+
+\paragraph{Two compressed axes.}
+Removing the $d_{\mathrm{model}}^2$ buffers as well requires a sketch on both axes. The doubly-rotated core then spans $r_L r_R$ of the $mn$ dimensions of matrix space, which is $2.3\%$ for 417M MLP matrices and $6.3\%$ for attention matrices at $r = 384$; every other direction gets plain Adam in parameter coordinates. This \emph{dual-axis} variant is $0.043$--$0.085$ nats worse than the hybrid across four learning rates (\cref{sec:causal_ladder}). The split is additive, SOAP inside the core and Adam outside it. Track~II instead applies a low-rank operator multiplicatively, so that every direction is whitened.

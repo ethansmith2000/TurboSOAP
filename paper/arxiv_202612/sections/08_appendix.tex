@@ -1,0 +1,242 @@
+\section{Proofs of Analytical Results}
+\label{app:proofs}
+
+\begin{proof}[Proof of \cref{lem:transport}]
+Write $Y = C Q + E$. Because $Q, U \in \Stiefel(d, s)$, we have $\opnorm{Q^\top U} \le 1$, and $P_\perp = I_d - Q Q^\top$ is an orthogonal projector ($P_\perp^2 = P_\perp$). Therefore,
+\begin{align*}
+  \opnorm{Y Q^\top U - C U}
+  &= \opnorm{E Q^\top U - C (I_d - Q Q^\top) U} \\
+  &\le \opnorm{E} \opnorm{Q^\top U} + \opnorm{C P_\perp \cdot P_\perp U}
+  \le \opnorm{E} + \opnorm{C (I_d - Q Q^\top)} \sin \theta_{\max},
+\end{align*}
+since the singular values of $(I_d - Q Q^\top) U$ are $\{\sin \theta_i(Q, U)\}_{i=1}^s$, so $\opnorm{(I_d - Q Q^\top) U} = \sin \theta_{\max}$. Symmetry of $C$ is not required.
+\end{proof}
+
+\begin{proof}[Proof of \cref{prop:ppca}]
+Following Tipping and Bishop~\citep{tipping1999ppca} for a fixed basis, complete $Q \in \Stiefel(d, r)$ to $[Q, Q_\perp] \in O(d)$. Then $\hat{C}(\bar\lambda) = Q \Lambda_r Q^\top + \bar\lambda\, Q_\perp Q_\perp^\top$ has $\det \hat{C}(\bar\lambda) = \bar\lambda^{d-r} \det(\Lambda_r)$ and $\hat{C}(\bar\lambda)^{-1} = Q \Lambda_r^{-1} Q^\top + \bar\lambda^{-1} Q_\perp Q_\perp^\top$. Twice the forward KL divergence is
+\[
+  2 \KL\big(\Ncal(0, C) \,\|\, \Ncal(0, \hat{C}(\bar\lambda))\big)
+  = \sum_{i=1}^r \!\left(\log \Lambda_{r,ii} + \frac{q_i^\top C q_i}{\Lambda_{r,ii}}\right)
+  + (d - r) \log \bar\lambda + \frac{\tr(Q_\perp Q_\perp^\top C)}{\bar\lambda} - \log\det(C) - d.
+\]
+Zeroing the derivative in $\Lambda_{r,ii} > 0$ gives $\Lambda_{r,ii}^\star = q_i^\top C q_i$. With $\Theta_\perp = \tr((I_d - Q Q^\top) C) > 0$, the derivative in $\bar\lambda > 0$ is $((d - r)\bar\lambda - \Theta_\perp)/\bar\lambda^2$, which changes sign from negative to positive uniquely at $\bar\lambda_\perp^\star = \Theta_\perp / (d - r)$.
+\end{proof}
+
+\paragraph{The factored second moment and the whitener.}
+Write the pre-cap SpikeFlat-KL update of \cref{sec:spikeflat} as a linear map of $\hat M_t$.
+
+\begin{proposition}[SPD congruence and log-majorization of the $V^{-1/4}$ sandwich]
+\label{prop:sandwich}
+Let $A = P_R \otimes P_L \succ 0$ (in exact arithmetic) and $B = \diag(\operatorname{vec}((\sqrt{\hat V_t} + \epsilon)^{-1})) \succ 0$ (dense or factored $\hat V_t$). Then:
+(a)~the pre-cap operator $S = B^{1/2} A B^{1/2}$ is symmetric positive definite, so $\langle \hat M_t, S(\hat M_t)\rangle_F > 0$ for every nonzero $\hat M_t$ (this characterizes the pre-cap linear map and does not by itself imply descent on $G_t$ or after RMS capping); and
+(b)~for $S_\star = (B A^2 B)^{1/2} = H_{\mathrm{eff}}^{-1/2}$ with implied curvature $H_{\mathrm{eff}} = B^{-1} A^{-2} B^{-1}$, Araki's log-majorization inequality~\citep{araki1990lieb} yields $S \preclog S_\star$, so $\det(S) = \det(S_\star)$ and $\kappa(S) \le \kappa(S_\star)$, with equality when $A$ and $B$ commute.
+\end{proposition}
+
+\begin{proof}[Proof of \cref{prop:sandwich}]
+(a)~Since $P_L, P_R \succ 0$ (in exact arithmetic), $A = P_R \otimes P_L \succ 0$. For any nonzero $M \in \R^{m \times n}$ with $v = \operatorname{vec}(M) \neq 0$, $B \succ 0$ implies $y = B^{1/2} v \neq 0$, so $\langle M, S(M) \rangle_F = v^\top B^{1/2} A B^{1/2} v = y^\top A y > 0$. Thus $S$ is symmetric and strictly positive definite.
+
+(b)~For $A, B \succ 0$, Araki's log-majorization inequality~\citep{araki1990lieb} at exponent $2$ gives $(B^{1/2} A B^{1/2})^2 \preclog B A^2 B$. Taking positive square roots of ordered eigenvalue products preserves log-majorization, yielding $S \preclog (B A^2 B)^{1/2} = S_\star$, i.e.\ $\prod_{i=1}^j \lambda_i^{\downarrow}(S) \le \prod_{i=1}^j \lambda_i^{\downarrow}(S_\star)$ for $1 \le j \le mn$ with equality at $j = mn$ ($\det S = \det S_\star$). Taking $j = 1$ gives $\lambda_{\max}(S) \le \lambda_{\max}(S_\star)$, and combining $j = mn - 1$ with $\det S = \det S_\star$ gives $\lambda_{\min}(S) \ge \lambda_{\min}(S_\star)$; hence $\kappa(S) \le \kappa(S_\star)$. When $A$ and $B$ commute, $S = AB = S_\star$ so equality holds; commutativity is sufficient rather than necessary, since non-commuting $A, B$ can still share extreme eigenvalues.
+\end{proof}
+
+\section{Batched Orthogonalization and Mixed Precision}
+\label{app:batched}
+
+\paragraph{Batched orthogonalization.}
+We stack same-shape layers across depth and orthogonalize the stack in one compiled call, using two-pass block Gram--Schmidt (BCGS2)~\citep{jalby1991stability} over 8 column panels with shifted Cholesky-QR~\citep{fukaya2020shifted} inside each panel. After each refresh we check $\|Q^\top Q - I\|_\infty < 10^{-2}$ for every matrix and redo only the failures with Householder QR, which happened 4 and 6 times in the two 32,000-step one-sided SOAP runs (\cref{tab:per_seed_417m}).
+
+\paragraph{Precision.}
+We store $C_L, C_R$ in FP32 and $Q_L, Q_R, M', V'$ in BF16. Two operations of the full refresh need strict IEEE FP32 with TF32 disabled: the Gram matrix inside Cholesky-QR and the full-width product $C_t Q_{\mathrm{old}}$. With TF32 enabled there, repairs rise from single digits to more than $1{,}000$ over 4,000 steps. In its panel refresh, ProcrustesSOAP forms the narrower product $Z_1 = C_t Q_1$ with TF32 allowed and runs everything after it (Cholesky-QR, the overlap $M_o$, Polar Express, and the $I_k + \sym(S_0)$ factorization) in strict IEEE FP32.
+
+\section{ProcrustesSOAP Algorithm and Guard Details}
+\label{app:procrustes_details}
+
+\Cref{alg:procrustes} lists the top-$k$ panel refresh, its acceptance test, and the $O(mnk)$ transport of $(M', V')$ from \cref{sec:procrustes}. Matrices of the same shape are processed as one batch, and the test is applied to each matrix separately.
+
+\paragraph{Acceptance test.}
+Under exact $U_1 \in \Stiefel(d, k)$, $Q_1, Q_2$ orthonormal, and $R_p \in O(k)$, $U_1^\top P_c = I_k + M_o^\top R_p = I_k + S_0^\top$, so
+\begin{align*}
+  U_1^\top Q_{2,\mathrm{new}}
+  &= U_1^\top Q_2 - (I_k + S_0^\top) (I_k + \sym S_0)^{-1} X^\top \\
+  &= \big(I_k - (I_k + S_0^\top)(I_k + \sym S_0)^{-1}\big) X^\top
+   = -\tfrac{1}{2}(S_0^\top - S_0)(I_k + \sym S_0)^{-1} X^\top .
+\end{align*}
+Since $\opnorm{X} = \opnorm{Q_2^\top U_1} \le 1$, whenever $\sym(S_0) \succeq 0$ we have $\opnorm{(I_k + \sym S_0)^{-1}} \le 1$ and hence $\opnorm{U_1^\top Q_{2,\mathrm{new}}} \le \frac{1}{2}\opnorm{S_0 - S_0^\top} \le \frac{1}{2}\fnorm{S_0 - S_0^\top}$. At runtime, ProcrustesSOAP checks thin-QR and polar convergence, finiteness, $\min_i (S_0)_{ii} \ge -\tau_{\mathrm{orth}}$, Cholesky factorization of $I_k + \sym(S_0)$ (certifying $\lambda_{\min}(\sym S_0) > -1$), and $\frac{1}{2}\fnorm{S_0 - S_0^\top} < \tau_{\mathrm{orth}} = 10^{-2}$. A rejected matrix keeps $(Q_{\mathrm{old}}, M'_{\mathrm{old}}, V'_{\mathrm{old}})$ until the next full orthogonalization.
+
+\paragraph{Why a step-varying polar iteration in FP32.}
+The singular values of $M_o = Q_1^\top U_1$ are the principal-angle cosines $\sigma_i = \cos\theta_i \in [0, 1]$ between the old and new leading eigenspaces. We measured them in the first 1,000 steps of a 124M ProcrustesSOAP run ($d = 768$, $k = 96$, $10{,}560$ panel refreshes; this run is a probe and not a table row). The median singular value is $0.995$ and $88\%$ lie in $[0.93, 1]$; over the first 244 steps, mostly warmup, the figures are $0.987$ and $75\%$. The smallest singular value of a refresh has median $0.74$. About $1\%$ of refreshes contain singular values below $0.1$ (six of them at the median) and $0.4\%$ contain at least one below $10^{-2}$; the smallest observed is $3.5\times 10^{-4}$. These near-zero values are produced by the arithmetic and not by the subspaces: recomputing the overlap in FP64 from the same stored $C_t$ and $Q_{\mathrm{old}}$ gives none below $0.13$, and over the first 244 steps none remains when only the panel product $Z_1 = C_t Q_1$ is switched from TF32 to strict IEEE FP32. We have not run training with that product in strict FP32. As run, the polar iteration must handle these inputs. A fixed-coefficient cubic Newton--Schulz iteration grows a singular value by at most $1.5\times$ per step, so five steps leave a singular value of $10^{-3}$ far from one. Fixed quintic coefficients tuned for speed do not converge accurately near one. Forming the Gram matrix in BF16 loses singular values below roughly $\sqrt{\epsilon_{\mathrm{bf16}}} \approx 0.088$. Polar Express~\citep{amsel2025polarexpress} uses minimax-optimal coefficients that change at each step, and with eight steps in FP32 it reaches a spectral error below $4 \times 10^{-5}$ for singular values down to $10^{-4}$.
+
+\paragraph{Prescaling and step count.}
+In exact arithmetic $\opnorm{M_o} \le 1$, but BF16 storage perturbs $\opnorm{Q_1}$ by about $3\times 10^{-3}$. Dividing $M_o$ by a scalar $c_{\mathrm{pre}} > 1$ guarantees $\opnorm{M_o / c_{\mathrm{pre}}} \le 1$ inside the iteration and leaves $R_p$ unchanged. The full-horizon 417M runs and the scaling benchmarks use 8 steps with $c_{\mathrm{pre}} = 1.01$ (24 matrix multiplications, designed for $[10^{-4}/1.01, 1.0005]$, $3.45\times 10^{-5}$ spectral error at $k=256$). Two earlier 4,000-step ablation rows used 10 steps with $c_{\mathrm{pre}} = 1.05$ (designed for $[10^{-5}/1.05, 1.0005]$); they are labelled in \cref{tab:abl_tracking}.
+
+\begin{algorithm}[ht]
+\caption{ProcrustesSOAP top-$k$ refresh and $O(mnk)$ transport of $(M', V')$ (one axis)}
+\label{alg:procrustes}
+\small
+\begin{algorithmic}[1]
+\Require FP32 covariance $C_t \in \R^{d\times d}$, BF16 basis $Q_{\mathrm{old}} \in \Stiefel(d,d)$, rotated moments $(M'_{\mathrm{old}}, V'_{\mathrm{old}})$, row scores $\alpha_i = \sum_j V'_{ij}$, panel width $k$, tolerance $\tau_{\mathrm{orth}} = 10^{-2}$, prescale $c_{\mathrm{pre}} \in \{1.01\text{ (8 steps)},\; 1.05\text{ (10 steps)}\}$
+\Ensure Updated $(Q_{\mathrm{new}}, M'_{\mathrm{new}}, V'_{\mathrm{new}})$ (unchanged if the update is rejected)
+\Statex \textit{Precision:} the product $C_t Q_1$ in line 2 allows TF32; everything after it in lines 2--4 is strict IEEE FP32
+\State $\pi \gets \operatorname{argsort}_{\downarrow}(\alpha)$;\quad $[Q_1, Q_2] \gets Q_{\mathrm{old}}[:, \pi]$ with $Q_1 \in \R^{d\times k},\; Q_2 \in \R^{d\times (d-k)}$
+\State $Z_1 \gets C_t Q_1$;\quad $U_1, \mathrm{ok}_{\mathrm{qr}} \gets \operatorname{CholeskyQR}(Z_1)$
+\State $M_o \gets Q_1^\top U_1$;\quad $R_p, \mathrm{ok}_{\mathrm{p}} \gets \operatorname{PolarExpress}(M_o / c_{\mathrm{pre}})$;\quad $S_0 \gets R_p^\top M_o$
+\State $\mathrm{asym} \gets \frac{1}{2}\fnorm{S_0 - S_0^\top}$;\quad $L_B, \mathrm{info} \gets \operatorname{Cholesky}(I_k + \sym(S_0))$
+\State $\mathrm{ok} \gets \mathrm{ok}_{\mathrm{qr}} \wedge \mathrm{ok}_{\mathrm{p}} \wedge (\mathrm{asym} < \tau_{\mathrm{orth}}) \wedge (\min_i (S_0)_{ii} \ge -\tau_{\mathrm{orth}}) \wedge (\mathrm{info} = 0)$
+\If{$\mathrm{ok}$} \Comment{tested separately for each matrix in the batch}
+  \State $X \gets Q_2^\top U_1$;\quad $W_1 \gets X (L_B L_B^\top)^{-1}$;\quad $P_c \gets U_1 + Q_1 R_p$
+  \State $Q_{2,\mathrm{new}} \gets Q_2 - P_c W_1^\top$;\quad $Q_{\mathrm{new}} \gets \mathrm{BF16}([U_1, Q_{2,\mathrm{new}}])$
+  \State Permute $(M'_{\mathrm{old}}, V'_{\mathrm{old}})$ by $\pi$ into head/tail blocks $(M'_1, M'_2)$ and $(V'_1, V'_2)$
+  \State Form $T_{12} \gets X^\top$, $T_{21} \gets -X R_p^\top$, and $d_{\mathrm{tail}, j} \gets \max(0,\, 1 - \|X_{j,:}\|_2^2)$
+  \State Transport $M'$ in $O(mnk)$: $M'_{1,\mathrm{new}} \gets M_o^\top M'_1 + X^\top M'_2$,\quad $M'_{2,\mathrm{new}} \gets M'_2 - W_1(M'_{1,\mathrm{new}} + R_p^\top M'_1)$
+  \State Transport $V'$ in $O(mnk)$: $V'_{1,\mathrm{new}} \gets (M_o^\top)^{\odot 2} V'_1 + T_{12}^{\odot 2} V'_2$,\quad $V'_{2,\mathrm{new}} \gets T_{21}^{\odot 2} V'_1 + d_{\mathrm{tail}} \odot V'_2$
+\Else
+  \State $(Q_{\mathrm{new}}, M'_{\mathrm{new}}, V'_{\mathrm{new}}) \gets (Q_{\mathrm{old}}, M'_{\mathrm{old}}, V'_{\mathrm{old}})$
+\EndIf
+\end{algorithmic}
+\end{algorithm}
+
+\section{Exact State Element and Byte Formulas}
+\label{app:mem_formulas}
+
+For each $m \times n$ matrix parameter we count stored elements $N_{\mathrm{state}}$ (any dtype) and bytes $B_{\mathrm{state}}$, omitting per-group scalars. Summing over the two axis indices $(d_1, d_2) = (m, n)$, write $\Sigma_2 = \sum_{j \in \{1,2\} : d_j \le d_{\mathrm{cap}}} d_j^2$ (so square matrices with $m = n \le d_{\mathrm{cap}}$ contribute $2 m^2$).
+\begin{itemize}[leftmargin=1.5em,itemsep=1pt,topsep=3pt]
+  \item \textbf{AdamW:} $N = 2mn$; $B = 8mn$ (FP32 $M, V$) or $4mn$ (BF16 $M, V$).
+  \item \textbf{Factored-$V$ only ($P_L = P_R = I$):} $N = mn + (m + n)$; $B = 2mn + 4(m + n)$ (BF16 $M$; FP32 $v_{\mathrm{row}}, v_{\mathrm{col}}$).
+  \item \textbf{Coupled KL-Shampoo (2-sided or 1-sided):} $N = mn + 3\Sigma_2$; $B = 2mn + 8\Sigma_2$ (BF16 $M$; per tracked axis FP32 $C$, BF16 $Q$, BF16 $P$). Adding the Factored-$V$ sandwich adds $m + n$ elements and $4(m + n)$ bytes.
+  \item \textbf{Grafted Shampoo:} $N = 2mn + 3\Sigma_2$; $B = 4mn + 8\Sigma_2$ (BF16 $M, V$; per tracked axis FP32 $C$, BF16 $Q$, BF16 $P$).
+  \item \textbf{2-sided SOAP (FP32):} $N = 2mn + 2m^2 + 2n^2$; $B = 4N$ (all FP32: world-frame $M$, rotated $V'$, $C_L, Q_L, C_R, Q_R$).
+  \item \textbf{Batched BF16 SOAP (2-sided / 1-sided) and ProcrustesSOAP:} $N = 2mn + 2\Sigma_2$; $B = 4mn + 6\Sigma_2$ (BF16 $M', V'$; per tracked axis FP32 $C$, BF16 $Q$). One-sided uses $d_{\mathrm{cap}} = d_{\mathrm{model}}$; two-sided uses $d_{\mathrm{cap}} = \infty$.
+  \item \textbf{CoreRes-SOAP (hybrid and dual-axis):} Axes with $d_j \le d_{\mathrm{small}}$ keep a dense factor (hybrid: $d_{\mathrm{small}} = d_{\mathrm{model}}$; dual-axis: $d_{\mathrm{small}} = 2r$). When both axes satisfy $d_j \le d_{\mathrm{small}}$, state matches batched 2-sided SOAP. For one wide axis $f > d_{\mathrm{small}}$ and narrow axis $a \le d_{\mathrm{small}}$, with $r' = \min(r, \max(8, \lfloor f/2 \rfloor))$ and $s = \min(f, r' + m_{\mathrm{ov}})$: $N = 2fa + 2r'a + 2a^2 + 2fs$, $B = 4fa + 4r'a + 6a^2 + 6fs$. For dual-axis when both $m, n > 2r$: $N = 2mn + 2r_L r_R + 2(m s_L + n s_R)$ and $B = 4mn + 4r_L r_R + 6(m s_L + n s_R)$.
+  \item \textbf{SpikeFlat-KL:} For each axis of width $d$, set $r_d = \min(\mathrm{cap}(d), \max(1, \operatorname{round}(\rho d)), \lfloor d/2 \rfloor)$ (with $r_d \le d-1$) and $s_d = \min(d, r_d + m_{\mathrm{ov}})$ (uniform runs: $\mathrm{cap}(d) = r_{\mathrm{cap}}$; archived dual-cap runs: $w$ for $d > d_{\mathrm{model}}$ and $r$ otherwise; $\rho = 0.25$, or $0.5$ in 124M $r=384$ and archived 417M $r=768$). Then:
+  \emph{Zero-$V$:} $N = mn + 2(m s_L + n s_R) + (r_L + r_R + 4)$, $B = 2mn + 6(m s_L + n s_R) + 4(r_L + r_R + 4)$;
+  \emph{Factored-$V$:} adds $m + n$ elements and $4(m + n)$ bytes (FP32 $v_{\mathrm{row}}, v_{\mathrm{col}}$);
+  \emph{Dense-$V$:} adds $mn$ elements and $2mn$ bytes (BF16 $V$).
+\end{itemize}
+Summing over each layer's unfused weights ($W_Q, W_O \in \R^{d\times d}$, $W_K, W_V \in \R^{d_{kv}\times d}$, $W_{\mathrm{up}}, W_{\mathrm{gate}} \in \R^{d_{\mathrm{ff}}\times d}$, $W_{\mathrm{down}} \in \R^{d\times d_{\mathrm{ff}}}$) and multiplying by depth reproduces measured tensor sizes across all $86$ measured training and systems-benchmark arms (these include archived Muon runs that we do not report, with $N = mn$) to within $0.0004\%$ relative error (at 70B: $166.66$\,GiB for Factored-$V$ SpikeFlat-KL $r=512$ vs.\ $255.00$\,GiB BF16 AdamW and $510.00$\,GiB FP32 AdamW).
+
+\section{Model Presets and Hyperparameters}
+\label{app:hparams}
+
+\Cref{tab:hparams} lists the model presets, training schedules, and matrix learning rates for all runs.
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4.0pt}
+\renewcommand{\arraystretch}{1.15}
+\caption{\textbf{FineWeb-Edu model presets, training schedules, and matrix learning rates.} Settings shared by all runs are listed in the text of \cref{app:hparams}.}
+\label{tab:hparams}
+\begin{tabular}{@{}lccccccccc@{}}
+\toprule
+Preset & Params & $d_{\mathrm{model}}$ & Depth & Heads / KV & $d_{\mathrm{ff}}$ & Batch (tok/step) & Warmup & Steps & Tokens \\
+\midrule
+124M & 123.55M & 768 & 12 & 12 / 12 & 2048 & $128 \times 1024 = 131\text{k}$ & 200 & 16,800 & 2.202B \\
+417M & 416.97M & 1536 & 12 & 16 / 16 & 4096 & $128 \times 1024 = 131\text{k}$ & 500 & 32,000 & 4.194B \\
+417M abl. & 416.97M & 1536 & 12 & 16 / 16 & 4096 & $128 \times 1024 = 131\text{k}$ & 200 & 4,000 & 524M \\
+915M wide & 914.73M & 4096 & 4 & 32 / 8 & 11008 & $64 \times 1024 = 65\text{k}$ & 120 & 1,500 & 98.3M \\
+\bottomrule
+\end{tabular}
+
+\vspace{0.6em}
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\toprule
+Experiment & Matrix learning rate \\
+\midrule
+124M & AdamW $1.4\mathrm{e}{-3}$; Grafted Shampoo, Dense Coupled KL-Shampoo, 2-sided SOAP $2.0\mathrm{e}{-3}$; 1-sided SOAP $2.5\mathrm{e}{-3}$; SpikeFlat-KL (Factored-$V$, $r \in \{192, 384\}$) $2.4\mathrm{e}{-3}$ \\
+417M & AdamW $6.0\mathrm{e}{-4}$; 2-sided SOAP $1.8\mathrm{e}{-3}$ (grid choice) and $2.5\mathrm{e}{-3}$ (Track~I reference); Dense Coupled KL-Shampoo, CoreRes-SOAP $1.8\mathrm{e}{-3}$; 1-sided SOAP, 1-sided ProcrustesSOAP (8 polar steps), SpikeFlat-KL (Factored-$V$, $r \in \{256, 384\}$) $1.6\mathrm{e}{-3}$ \\
+417M abl. & Nominal $2.0\mathrm{e}{-3}$; R3 $1.4\times$ control $2.8\mathrm{e}{-3}$; dual-axis CoreRes sweep $\{8\mathrm{e}{-4}, 1.2\mathrm{e}{-3}, 2.0\mathrm{e}{-3}, 2.8\mathrm{e}{-3}\}$; Factored-$V$ identity sweep $\{8\mathrm{e}{-4}, 1.4\mathrm{e}{-3}, 2.0\mathrm{e}{-3}\}$ \\
+915M wide & $1.2\mathrm{e}{-3}$ for all rows \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Shared settings.}
+All models are GPT-style Transformers~\citep{vaswani2017attention} with rotary position embeddings~\citep{su2021roformer}, SwiGLU MLPs~\citep{shazeer2020glu}, RMSNorm~\citep{zhang2019root}, QK-RMSNorm~\citep{dehghani2023scaling}, tied embeddings~\citep{press2016using}, and FlashAttention~\citep{dao2023flashattention2}; the 915M model and the 1.2B--70B systems presets use grouped-query attention~\citep{ainslie2023gqa}. All runs use sequence length $1024$, BF16 autocast, global gradient-norm clipping at $1.0$, cosine decay to $0.1\times$ peak LR, and matrix weight decay $0.10$ ($0$ on embeddings/RMSNorm). Auxiliary parameters use fused FP32 AdamW with $\beta=(0.9, 0.999)$ and LR $1.0\mathrm{e}{-3}$ (124M), $6.0\mathrm{e}{-4}$ (417M), or $4.0\mathrm{e}{-4}$ (915M). Matrix groups use $\beta_1=\beta_2=\beta_{\mathrm{shampoo}}=0.95$. Grafted Shampoo uses Adam grafting, BCGS2 refreshes every 5 steps, $d_{\mathrm{cap}}=1536$ (124M) or $10{,}000$ (417M 4k), and $-1/4$ (two-sided) or $-1/2$ (one-sided) powers. All main-table 124M runs share a uniform 200-step warmup.
+
+\paragraph{Coupled KL-Shampoo and SpikeFlat-KL constants.}
+Both methods use the bias correction $b_C = 1 - \beta_C^t$ and the relative ridge $\delta = 10^{-3}\,\tr(C / b_C)/d + 10^{-12}$ (for SpikeFlat-KL, with the scalar trace $\widehat{\tr}$ in place of $\tr(C)$), a per-matrix RMS cap $\tau_{\mathrm{rms}} = 1$, and scale balancing before every refresh. Dense Coupled KL-Shampoo refreshes every 5 steps. SpikeFlat-KL refreshes every step for the first 15 steps and every 2 steps afterwards, uses oversampling $32$, and guards the factored variance estimate with $\max(\operatorname{mean}(\hat v_{\mathrm{row}}), 10^{-30})$. Its first step does not update $W$: it initializes the thin bases, sketches, and whiteners from a reduced SVD and an equal blend of the identity and the gradient covariance. Sketch orthogonalization uses three-pass shifted Cholesky-QR in strict IEEE FP32, with a Householder QR fallback that was never triggered in any SpikeFlat-KL training run.
+
+
+\FloatBarrier
+\section{Additional Results}
+\label{app:per_seed}
+
+This appendix collects the convergence curves (\cref{fig:convergence}), the SOAP implementation and tracking ablations (\cref{tab:abl_tracking}), the timing detail behind the main tables (\cref{tab:timing_app}), the preliminary 915M run (\cref{tab:wide_app}), and per-seed results (\cref{tab:per_seed,tab:per_seed_417m}).
+
+\paragraph{Loss during training.}
+At 417M every second-order method is $0.04$--$0.06$ nats ahead of AdamW at step 4,000; the lead shrinks to $0.013$ nats or less by step 16,000 and reopens to $0.040$--$0.054$ nats by the end (\cref{fig:convergence}). Tuned two-sided SOAP is the extreme case, $0.014$ nats \emph{behind} AdamW at step 16,000 and $0.046$ ahead at step 32,000. The 124M curves have the same shape with a shallower dip. Among the SOAP variants the mid-run ordering follows the matrix learning rate, with lower rates ahead, but we have not isolated the cause.
+
+\begin{figure}[ht!]
+  \centering
+  \includegraphics[width=0.92\textwidth]{fig4_convergence.pdf}
+  \caption{\textbf{Development loss relative to AdamW during training.} Each curve is the seed-mean development CE minus AdamW's at the same step (lower is better); shading is $\pm 1$ SD of the matched-seed differences ($n=3$ at 124M, $n=2$ at 417M).}
+  \label{fig:convergence}
+\end{figure}
+
+\input{sections/tab_abl_tracking_generated}
+\input{sections/tab_timing_appendix_generated}
+\input{sections/tab_wide_appendix_generated}
+
+\paragraph{Note on the acceptance test (417M stepwise ablation).}
+\label{app:legacy_guard}
+An earlier 417M 4,000-step ProcrustesSOAP run used an unnormalized row-sum check, $\|S_0 - S_0^\top\|_\infty < 10^{-2}$, on one GPU. It rejected $111$ panel updates ($0$ QR repairs) and reached $3.1832$ development CE. With the Frobenius bound $\frac{1}{2}\|S_0 - S_0^\top\|_F < 10^{-2}$ (4 GPUs, same global batch) no update was rejected ($1$ QR repair, $3.1815$ development CE; \cref{tab:abl_tracking}). We attribute the drop in rejections to the changed test. The $0.0017$ difference in loss is observational, because the two runs also differ in reduction order across GPU counts.
+
+\input{sections/appendix_per_seed_generated}
+
+\FloatBarrier
+\section{Notation Summary and Implementation Mapping}
+\label{app:notation}
+
+\Cref{tab:notation,tab:impl} collect the notation and map each method and numerical constant to the code. BCGS2 is two-pass block classical Gram--Schmidt, and sCholQR3 is three-pass shifted Cholesky-QR.
+
+\begin{table}[ht]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.12}
+\caption{\textbf{Mathematical notation.}}
+\label{tab:notation}
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}Xl>{\raggedright\arraybackslash}X@{}}
+\toprule
+Symbol & Meaning & Symbol & Meaning \\
+\midrule
+$t$; $P_{\mathrm{mat}}$ & Step index; 2D matrix parameter count & $r, w, m_{\mathrm{ov}}, s$ & Rank cap, archived wide cap, oversampling ($32$), width \\
+$W, G_t \in \R^{m \times n}$ & Weight matrix and gradient & $Y, Q; \mathcal{T}_Y$ & Running sketch, thin basis, sketch transport \\
+$C_L, C_R, C_t$ & FP32 covariance accumulators & $\theta_{\max}$ & Largest principal angle between thin bases \\
+$Q_L, Q_R, q_i$ & Orthonormal bases; $i$th column & $H_t; H_v$ & Sketch input gradient; $V^{-1/4}$ sandwich factor \\
+$\Stiefel(d, k)$ & Stiefel manifold $\{Q^\top Q = I_k\}$ & $\beta_C, b_C; \widehat{\tr}; \gamma$ & Sketch EMA/bias corr., scalar trace, scale-balancing factor \\
+$M', V'; M, V$ & Moments in the rotated basis (SOAP) vs.\ in parameter coordinates (KL) & $\ell_i; \bar\lambda_\perp, \bar\lambda_\perp^\star$ & Leading Rayleigh eigenvalues; tail level \& KL opt. \\
+$T_L, T_R, T$ & Basis overlaps $Q_{\mathrm{new}}^\top Q_{\mathrm{old}}$ & $\delta; w_i, w_\perp; P_L, P_R$ & Ridge; spike/tail gains; coupled whiteners \\
+$d_{\mathrm{cap}}$ & Largest axis with a basis ($d_{\mathrm{model}}$ if one-sided) & $A, B$ & $P_R \otimes P_L$ and $\diag(\operatorname{vec}((\sqrt{\hat V_t}+\epsilon)^{-1}))$ \\
+$\Delta_{\mathrm{full}}, \Delta_{\mathrm{panel}}, \Delta_{\mathrm{reset}}$ & Refresh periods ($10, 10, 50$) & $S, S_\star, H_{\mathrm{eff}}$ & $B^{1/2} A B^{1/2}$, $(BA^2B)^{1/2}$, $B^{-1}A^{-2}B^{-1}$ \\
+$k; Q_1, Q_2; \alpha_i$ & Panel width, head/tail, row-sum score & $\tau_{\mathrm{rms}}; \eta, \lambda_{\mathrm{wd}}$ & RMS cap ($1$); learning rate, weight decay \\
+$U_1, M_o, R_p, S_0$ & New panel, overlap, polar factor, $R_p^\top M_o$ & $\tau_{\mathrm{orth}}$ & Procrustes guard tolerance ($10^{-2}$) \\
+$X, W_1, P_c, d_{\mathrm{tail}}$ & Tail overlap, solve, completion, diagonal & $N_{\mathrm{state}}, B_{\mathrm{state}}, \Sigma_2$ & State elements, bytes, $\sum_{d_j \le d_{\mathrm{cap}}} d_j^2$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[ht]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.12}
+\caption{\textbf{Implementation and reproducibility mapping.} Files are relative to the repository root.}
+\label{tab:impl}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.27\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Paper name & Implementation \\
+\midrule
+2-sided SOAP (FP32) & \texttt{RegularFP32SOAP} (\texttt{train\_fineweb.py}); Householder refresh every 10 steps \\
+1-sided / 2-sided SOAP (BF16) & \texttt{TurboOneSidedSOAP} (\texttt{train\_fineweb.py}); $d_{\mathrm{cap}}$ = \texttt{max\_precond\_dim}; tangent control: \texttt{qr\_backend='tangent\_ns1'} \\
+ProcrustesSOAP & \texttt{ProcrustesSOAP} (\texttt{procrustes\_soap.py}); \texttt{procrustes\_panel\_guarded}; $\Delta_{\mathrm{panel}}=10$, $\Delta_{\mathrm{reset}}=50$; scores \texttt{V.sum}; tail rotation \texttt{explorer\_frac=0.0} in all table rows except the ``$+\,25\%$ tail rot.'' rows of \cref{tab:abl_tracking,tab:wide_app} (\texttt{0.25}) \\
+CoreRes-SOAP & \texttt{SubspaceCoreResSOAP} (\texttt{train\_fineweb.py}); hybrid (\texttt{coreres\_small\_dim=d\_model}) or dual-axis (\texttt{0}) \\
+SpikeFlat-KL & \texttt{SpikeFlatKLShampoo} (\texttt{spikeflat\_kl.py}); uniform (\texttt{wide\_rank\_cap=0}) or archived wide cap (\texttt{WideCapSpikeFlatKL}); \texttt{sandwich\_mode} $\in \{\texttt{factored}, \texttt{dense}, \texttt{none}\}$; identity control \texttt{identity\_whiteners=True}; \texttt{warmup\_refresh\_steps=15}, \texttt{refresh\_freq=2} \\
+Coupled KL / Grafted Shampoo & \texttt{WarmShampoo} (\texttt{variant='kl'} with $\gamma$ balance, optional \texttt{sandwich\_mode='factored'}, 2-sided or 1-sided \texttt{max\_precond\_dim}; or \texttt{variant='graft'}, \texttt{refresh\_freq=5}) (\texttt{train\_fineweb.py}) \\
+Polar Express & \texttt{polar\_pe8\_guarded} (8 steps, prescale $1/1.01$) and \texttt{polar\_pe10\_guarded} (10 steps, prescale $1/1.05$) \\
+Strict IEEE FP32 & \texttt{torch.backends.cuda.matmul.allow\_tf32=False} inside Cholesky-QR Gram formation, the full-width BCGS2 power step, and all of the ProcrustesSOAP panel stage after $Z_1$ (Cholesky-QR, $M_o$, Polar Express, the $I_k + \sym(S_0)$ factorization); TF32 Tensor Cores elsewhere, including the panel product $Z_1 = C_t Q_1$ \\
+BCGS2 + sCholQR3 refresh & Single-graph compiled 8 panels ($h \approx d/8$); norm floor $10^{-30}$; sCholQR3 shifts $(\max(10^{-5}, 2.5\times 10^{-7}\sqrt{d}\,h), 10^{-6}, 0)$; batched end-of-refresh check $\|Q^\top Q - I\|_\infty < 10^{-2}$; fallback \texttt{torch.linalg.qr}; cold start \texttt{torch.linalg.eigh} \\
+Compilation \& splits & \texttt{torch.compile}~\citep{ansel2024pytorch} ($0$ graph breaks across all runs); \texttt{dev.bin} / \texttt{sealed\_test.bin} ($4{,}096$ windows, scored in-memory, $0$ saved checkpoints) \\
+Benchmarks \& tables & \texttt{benchmarks/bench\_paper\_systems.py} $\to$ \texttt{systems\_bench\_steady\_20261212/systems\_summary.json}; \texttt{build\_stats\_and\_tables.py} $\to$ \texttt{stats\_manifest.json}; overlap probe: \texttt{benchmarks/probe\_panel\_overlap\_sv.py} $\to$ \texttt{reports/panel\_overlap\_probe\_20261212/} \\
+\bottomrule
+\end{tabularx}
+\end{table}

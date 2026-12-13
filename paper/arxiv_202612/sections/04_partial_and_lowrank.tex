@@ -1,0 +1,113 @@
+\section{Track II: Basis Tracking in Coupled KL-Shampoo}
+\label{sec:track2_kl}
+
+Coupled KL-Shampoo keeps its momentum in the original parameter coordinates and uses each tracked basis only to build a whitening matrix. A basis change therefore needs no moment transport, and a low-rank basis can still act on every direction, because the whitener can be written as a scaled identity plus a low-rank correction. We describe the full-rank method (\cref{sec:dense_kl}) and then compress both of its factors (\cref{sec:spikeflat}).
+
+\subsection{Dense Coupled KL-Shampoo}
+\label{sec:dense_kl}
+KL-Shampoo~\citep{lin2025klshampoo} fits a Kronecker-factored Gaussian to the gradient distribution by minimizing a forward KL divergence. The resulting factors are coupled: each one is accumulated from gradients that have already been whitened on the opposite side,
+\begin{equation}
+  C_L \leftarrow \beta_C C_L + \frac{1-\beta_C}{n} (G_t P_R)(G_t P_R)^\top, \qquad
+  C_R \leftarrow \beta_C C_R + \frac{1-\beta_C}{m} (P_L G_t)^\top (P_L G_t),
+\end{equation}
+with whiteners $P_L = (\hat C_L + \delta_L I)^{-1/2}$ and $P_R = (\hat C_R + \delta_R I)^{-1/2}$, where $\hat C$ is the bias-corrected factor and $\delta$ is a ridge equal to $10^{-3}$ of its mean eigenvalue.
+
+\paragraph{Coupled versus uncoupled factors.}
+Uncoupled Shampoo applies $L^{-1/4} G R^{-1/4}$ and is usually rescaled to Adam's update norm (grafting). Coupled factors divide out the variance of the opposite axis, so $-1/2$ powers whiten both axes directly and no grafting is needed.
+
+\paragraph{Scale balancing.}
+The pair $(C_L, C_R)$ is determined only up to a scalar, since $(c\,C_L,\, C_R / c)$ gives the same Kronecker product, and a drifting scalar changes the effective ridge on each side. Before each refresh we compute $\gamma = \sqrt{(\tr(C_L)/m)/(\tr(C_R)/n)}$, divide $C_L$ by $\gamma$, and multiply $C_R$ by $\gamma$.
+
+\paragraph{Implementation.}
+Bases are refreshed every 5 steps with the batched orthogonalization of \cref{sec:full_basis_impl}. The only stored moment is a BF16 momentum $M_t$ in parameter coordinates, and each matrix's update is capped at unit RMS. A one-sided variant sets $P = I$ on the $d_{\mathrm{ff}}$ axis, which reduces 417M state from $9.08\times$ to $3.75\times$ elements per matrix parameter. Because no moments live in the rotated basis, the panel refresh of \cref{sec:procrustes} would carry over to these bases without its transport step; we have not run that combination.
+
+\begin{figure}[t]
+  \centering
+  \begin{minipage}[c]{0.50\textwidth}
+    \includegraphics[width=\linewidth]{fig_mech_kl.pdf}
+  \end{minipage}\hfill
+  \begin{minipage}[c]{0.45\textwidth}
+  \caption{\textbf{The SpikeFlat-KL whitener on a synthetic spectrum ($d=256$, $r=32$).} Gains on the $r$ tracked directions match the exact $(\lambda_i + \delta)^{-1/2}$ to about $10^{-6}$ relative error; every other direction gets the flat gain $w_\perp$. An uncoupled $-1/4$ power is shown for comparison.}
+  \label{fig:mech_kl}
+  \end{minipage}
+\end{figure}
+
+\subsection{Low-Rank Tracking on Both Axes: SpikeFlat-KL}
+\label{sec:spikeflat}
+\emph{SpikeFlat-KL} replaces both dense factors with thin sketches $(Y_L, Q_L)$ and $(Y_R, Q_R)$ of the kind used in CoreRes-SOAP, where $Q_L \in \Stiefel(m, s_L)$ and $Q_R \in \Stiefel(n, s_R)$. One rank rule applies to every matrix: an axis of width $d$ gets rank $r_d = \min(r_{\mathrm{cap}}, \operatorname{round}(\rho d), \lfloor d/2 \rfloor)$ and sketch width $s_d = \min(d, r_d + 32)$. The sketches and two scalar traces accumulate the coupled statistics in $O(mnr)$ per step:
+\begin{align}
+  Y_L &\leftarrow \beta_C Y_L + \frac{1-\beta_C}{n} (H_t P_R)(H_t P_R)^\top Q_L, &
+  \widehat{\tr}_L &\leftarrow \beta_C \widehat{\tr}_L + \frac{1-\beta_C}{n} \fnorm{H_t P_R}^2, \\
+  Y_R &\leftarrow \beta_C Y_R + \frac{1-\beta_C}{m} (P_L H_t)^\top(P_L H_t) Q_R, &
+  \widehat{\tr}_R &\leftarrow \beta_C \widehat{\tr}_R + \frac{1-\beta_C}{m} \fnorm{P_L H_t}^2,
+\end{align}
+where $H_t$ is the gradient, optionally pre-scaled by a diagonal second moment (defined below). A refresh, every 2 steps after a short warmup, balances the two traces as in \cref{sec:dense_kl}, orthonormalizes each sketch, and re-expresses it in the new basis (\cref{lem:transport}). The directions outside the sketch share one eigenvalue, chosen to minimize the same forward KL divergence~\citep{tipping1999ppca,sun2026proklshampoo}:
+
+\begin{proposition}[Forward-KL optimal isotropic tail, adapted from PPCA]
+\label{prop:ppca}
+For $C \succ 0$, fixed $Q \in \Stiefel(d, r)$ with $r < d$, and diagonal $\Lambda_r \succ 0$, minimizing $\KL(\Ncal(0, C) \,\|\, \Ncal(0, \hat{C}(\bar\lambda)))$ over $\hat{C}(\bar\lambda) = Q \Lambda_r Q^\top + \bar\lambda\, (I_d - Q Q^\top)$, $\bar\lambda > 0$, yields the unique optimum $\bar{\lambda}_\perp^\star = \tr((I_d - Q Q^\top) C)/(d - r)$ and $\Lambda_{r,ii}^\star = q_i^\top C q_i$.
+\end{proposition}
+
+\begin{algorithm}[t]
+\caption{SpikeFlat-KL step ($t \ge 2$) and coupled pair refresh}
+\label{alg:spikeflat}
+\small
+\begin{algorithmic}[1]
+\Require Gradient $G_t \in \R^{m\times n}$, BF16 momentum $M_{t-1}$ (plus FP32 $(v_{\mathrm{row}}, v_{\mathrm{col}})$ or BF16 $V_{t-1}$ when a second moment is used), incoming whiteners $(P_L, P_R)$, FP32 sketches and traces $(Y_L, \widehat{\tr}_L, Y_R, \widehat{\tr}_R)$
+\State $M_t \gets \beta_1 M_{t-1} + (1-\beta_1) G_t$;\quad $\hat M_t \gets M_t / (1-\beta_1^t)$
+\If{Factored-$V$}
+  \State $v_{\mathrm{row}} \gets \beta_2 v_{\mathrm{row}} + (1-\beta_2)\operatorname{mean}_{\mathrm{col}}(G_t^{\odot 2})$;\quad $v_{\mathrm{col}} \gets \beta_2 v_{\mathrm{col}} + (1-\beta_2)\operatorname{mean}_{\mathrm{row}}(G_t^{\odot 2})$
+  \State $\hat v_{\mathrm{row}} \gets v_{\mathrm{row}}/(1-\beta_2^t)$;\; $\hat v_{\mathrm{col}} \gets v_{\mathrm{col}}/(1-\beta_2^t)$;\; $\hat V_t \gets (\hat v_{\mathrm{row}} \hat v_{\mathrm{col}}^\top)/\max(\operatorname{mean}(\hat v_{\mathrm{row}}), 10^{-30})$
+  \State $H_v \gets (\sqrt{\hat V_t} + \epsilon)^{-1/2}$;\quad $H_t \gets H_v^{\odot 2} \odot G_t$
+\ElsIf{Dense-$V$}
+  \State $V_t \gets \beta_2 V_{t-1} + (1-\beta_2) (G_t \odot G_t)$;\quad $H_v \gets (\sqrt{V_t / (1-\beta_2^t)} + \epsilon)^{-1/2}$;\quad $H_t \gets H_v^{\odot 2} \odot G_t$
+\Else
+  \State $H_v \gets \mathbf{1}$;\quad $H_t \gets G_t$ \Comment{Zero-$V$}
+\EndIf
+\State $U_t \gets H_v \odot [P_L (H_v \odot \hat M_t) P_R]$;\quad $\tilde U_t \gets U_t \min(1, \tau_{\mathrm{rms}} / \operatorname{RMS}(U_t))$
+\State $W_t \gets (W_{t-1} - \eta\, \tilde U_t)(1 - \eta \lambda_{\mathrm{wd}})$
+\State Coupled products ($O(mnr)$): $A_R \gets H_t P_R$,\; $A_L \gets P_L H_t$
+\State $Y_L \gets \beta_C Y_L + \frac{1-\beta_C}{n} A_R (A_R^\top Q_L)$;\quad $\widehat{\tr}_L \gets \beta_C \widehat{\tr}_L + \frac{1-\beta_C}{n}\fnorm{A_R}^2$
+\State $Y_R \gets \beta_C Y_R + \frac{1-\beta_C}{m} A_L^\top (A_L Q_R)$;\quad $\widehat{\tr}_R \gets \beta_C \widehat{\tr}_R + \frac{1-\beta_C}{m}\fnorm{A_L}^2$
+\If{refresh step} \Comment{every step for $t \le 15$, then every 2; prepares $P_{t+1}$}
+  \State Balance scales: $\gamma \gets \sqrt{(\widehat{\tr}_L / m) / (\widehat{\tr}_R / n)}$;\; $(Y_L, \widehat{\tr}_L) \mathrel{/}= \gamma$;\; $(Y_R, \widehat{\tr}_R) \mathrel{*}= \gamma$
+  \For{each side $\in \{L, R\}$}
+    \State Sort $(Y, Q)$ by $q_i^\top y_i$;\; $U, \mathrm{ok} \gets \operatorname{CholeskyQR}(Y)$ in IEEE FP32
+    \State Where the check fails, replace $U$ by a Householder $\mathrm{QR}(Y)$; then $Y \gets Y (Q^\top U)$
+    \State $Q \gets \mathrm{BF16}(U)$; recompute $(\{w_i\}, w_\perp)$ from $\ell_i$, $\bar\lambda_\perp$, $\delta$ (\cref{eq:woodbury})
+  \EndFor
+\EndIf
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{Identity-plus-low-rank whiteners.}
+From the refreshed sketch, SpikeFlat-KL computes $r$ leading eigenvalue estimates $\ell_i$, a tail level $\bar\lambda_\perp$, and a ridge $\delta$, all in FP32 and with bias correction $b_C = 1 - \beta_C^t$:
+\begin{align}
+  \ell_i &= \frac{[q_i^\top y_i]_+}{b_C}, &
+  \bar\lambda_\perp &= \frac{[\widehat{\tr}/b_C - \sum_{i=1}^r \ell_i]_+}{d - r}, &
+  \delta &= 10^{-3} \frac{\widehat{\tr}/b_C}{d} + 10^{-12}, \\
+  w_\perp &= (\bar\lambda_\perp + \delta)^{-1/2}, &
+  w_i &= (\max(\ell_i, \bar\lambda_\perp) + \delta)^{-1/2}, &
+  P &= w_\perp I_d + Q \diag(w_i - w_\perp) Q^\top.
+  \label{eq:woodbury}
+\end{align}
+$P$ scales every direction by $w_\perp$ and corrects the $r$ tracked directions, so it is full rank although only a $d \times r$ basis is stored (\cref{fig:mech_kl}). It is applied as $P X = w_\perp X + Q\,[\diag(w_i - w_\perp)(Q^\top X)]$ in $O(mnr)$. The clamps and the ridge keep $P$ positive definite at the price of small departures from the optimum in \cref{prop:ppca}.
+
+\paragraph{Factored second moment.}
+The whitener can be wrapped in a diagonal second moment in three ways: none (\emph{Zero-$V$}); a dense BF16 $V_t$, which adds one full $mn$ buffer (\emph{Dense-$V$}); or our default, \emph{Factored-$V$}, which follows Adafactor~\citep{shazeer2018adafactor} and stores only row and column mean squares $v_{\mathrm{row}} \in \R^m$ and $v_{\mathrm{col}} \in \R^n$. With bias-corrected $\hat v_{\mathrm{row}}$ and $\hat v_{\mathrm{col}}$, the rank-one variance estimate and the scaling built from it are
+\begin{equation}
+  \hat V_t = \frac{\hat v_{\mathrm{row}}\, \hat v_{\mathrm{col}}^\top}{\operatorname{mean}(\hat v_{\mathrm{row}})}, \qquad
+  H_v = \big(\sqrt{\hat V_t} + \epsilon\big)^{-1/2}, \qquad
+  H_t = H_v^{\odot 2} \odot G_t .
+\end{equation}
+$H_t$ feeds the sketches, and $H_v$ is applied on both sides of the whitener before the RMS cap and decoupled weight decay:
+\begin{equation}
+\begin{aligned}
+  U_t &= H_v \odot \Big[ P_L \big(H_v \odot \hat M_t\big) P_R \Big], \qquad
+  \tilde{U}_t = U_t \cdot \min\!\Big(1,\, \frac{\tau_{\mathrm{rms}}}{\operatorname{RMS}(U_t)}\Big), \\
+  W_t &= (W_{t-1} - \eta\, \tilde{U}_t)(1 - \eta \lambda_{\mathrm{wd}}).
+\end{aligned}
+\end{equation}
+Before the cap, the update is a symmetric positive definite linear map of $\hat M_t$. Its determinant equals, and its condition number does not exceed, that of the inverse square root of the curvature implied by composing the two preconditioners (\cref{prop:sandwich} in \cref{app:proofs}); this does not by itself imply descent on $G_t$ or after capping.
+
+\noindent \Cref{alg:spikeflat} gives the order of operations, and \cref{app:hparams} describes the initialization at step~1.

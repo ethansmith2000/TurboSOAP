@@ -1,0 +1,34 @@
+\section{Introduction}
+\label{sec:intro}
+
+Kronecker-factored optimizers such as Shampoo~\citep{gupta2018shampoo,anil2020scalable}, KL-Shampoo~\citep{lin2025klshampoo}, and SOAP~\citep{vyas2024soap} reach lower validation loss per token than AdamW~\citep{loshchilov2017decoupled} on Transformer language models. Most of their extra memory and compute goes into keeping an eigenbasis of each curvature factor up to date, and that gets harder as layers widen: a dense factor on an axis of width $d$ costs $O(d^2)$ memory and $O(d^3)$ time to re-solve.
+
+The factors are running averages of gradient statistics, so they change slowly, and the basis from the last refresh is a good starting point for the next. Practical SOAP already uses this: its QR refresh is one step of subspace iteration warm-started from the previous basis~\citep{vyas2024soap}. We call this \emph{warm-basis tracking}: start from the previous basis, multiply it by the current curvature factor, and re-orthogonalize. This paper asks how far that reuse extends: \emph{how much of the basis needs updating at each refresh, and what must happen to the optimizer's moments when the basis moves?}
+
+Three costs stand in the way of scaling the warm-started refresh:
+\begin{enumerate}[leftmargin=1.5em,itemsep=1pt,topsep=3pt]
+  \item \textbf{Full-width orthogonalization.} Each refresh orthogonalizes a full $d \times d$ basis per factor at $O(d^3)$ cost, one tensor at a time.
+  \item \textbf{Quadratic factors on wide axes.} With SwiGLU widths $d_{\mathrm{ff}} \approx \frac{8}{3}\text{--}4\,d_{\mathrm{model}}$, two-sided factors store $O(d_{\mathrm{ff}}^2)$ elements per MLP projection.
+  \item \textbf{Moment transport.} SOAP runs Adam in rotated coordinates, so every basis update must carry the moments into the new basis. A full refresh needs only a permutation; a partial or low-rank update needs more.
+\end{enumerate}
+
+\paragraph{Two families that use the basis differently.}
+We study two optimizer families (\cref{fig:overview}). \emph{SOAP} keeps Adam's moments in the rotated eigenbasis, which we call the \emph{rotated frame}. \emph{Coupled KL-Shampoo} keeps its moments in the original parameter coordinates, the \emph{world frame}, and uses the tracked basis only to build whitening matrices. Both refresh their bases with the same warm-started subspace iteration. They differ in what a basis change costs: SOAP must transport moments, and coupled KL-Shampoo has nothing to transport.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig0_overview.pdf}
+  \caption{\textbf{One shared refresh, four ways to spend it, on a SwiGLU weight $W \in \R^{d_{\mathrm{model}} \times d_{\mathrm{ff}}}$.} Every method starts each refresh from the previous basis (top). Strips beside $W$ show which part of each axis is tracked. Track~I keeps moments in the rotated basis (SOAP); Track~II keeps them in the original parameter coordinates (coupled KL-Shampoo). Costs and transport rules are in \cref{tab:overview}.}
+  \label{fig:overview}
+\end{figure}
+
+\paragraph{Findings and contributions.}
+\begin{enumerate}[leftmargin=1.5em,itemsep=1pt,topsep=3pt]
+  \item \textbf{A controlled ablation of SOAP.} A stepwise 417M ablation with learning-rate controls shows that batched one-sided SOAP matches tuned two-sided SOAP with $68\%$ fewer state bytes and $6.5\times$ lower optimizer time, and that warm-started subspace iteration beats a tangent update by $0.035$--$0.050$ nats.
+  \item \textbf{ProcrustesSOAP.} A top-$k$ panel refresh with minimal tail rotation and $O(mnk)$ moment transport holds one-sided SOAP's quality over 32,000 steps at 417M. Its speed advantage appears at widths of 4096 and above.
+  \item \textbf{A diagnosis of low-rank SOAP.} CoreRes-SOAP stays within $0.003$ nats of two-sided SOAP with one compressed axis; with two it trails the one-axis version by $0.043$ nats at the best of four learning rates.
+  \item \textbf{SpikeFlat-KL.} A low-rank coupled KL-Shampoo with a closed-form flat tail and a factored second moment finishes within $0.010$--$0.014$ nats of dense coupled KL-Shampoo at 417M with $5.1$--$6.2\times$ fewer state bytes ($74$--$81\%$ of its gain over AdamW), and at rank 256 stores fewer bytes than BF16 AdamW.
+\end{enumerate}
+
+\paragraph{Why low rank works in one family and not the other.}
+We attribute the contrast between the last two findings to the form of the low-rank operator. Low-rank SOAP on both axes is an additive split: a doubly-rotated core spanning $2.3$--$6.3\%$ of the matrix-space dimension gets SOAP's update, and every other direction gets plain Adam. The coupled KL-Shampoo whitener is multiplicative, an identity plus a low-rank correction, and acts on every direction; keeping moments in the world frame makes it cheap, because the basis can move without any transport. The two constructions differ in other respects as well, so this account is our interpretation and not an isolated effect (\cref{sec:limitations}).
