@@ -422,8 +422,13 @@ STATE_417M = {
     'turbosoap_1side': S_TURBO(1536),
     'procrustes_1side_pe8': S_PROC(1536),
     'subspace_l_r384': S_CORERES(1536, 384),
+    'shampoo_kl_lr0.9e-3': S_SHAMPOO_KL,
+    'shampoo_kl_lr1.3e-3': S_SHAMPOO_KL,
     'shampoo_kl': S_SHAMPOO_KL,
+    'shampoo_kl_lr2.5e-3': S_SHAMPOO_KL,
+    'shampoo_kl_1side_lr1.3e-3': S_SHAMPOO_KL_1S,
     'shampoo_kl_1side': S_SHAMPOO_KL_1S,
+    'shampoo_kl_1side_lr2.5e-3': S_SHAMPOO_KL_1S,
     'sf_factored_r384': S_SF(0.25, 384, 0, 'factored'),
     'sf_factored_r256': S_SF(0.25, 256, 0, 'factored'),
 }
@@ -606,8 +611,13 @@ LABELS_417M = {
     'turbosoap_1side': '1-sided SOAP',
     'procrustes_1side_pe8': '1-sided ProcrustesSOAP',
     'subspace_l_r384': r'CoreRes-SOAP (hybrid, $r=384$)',
-    'shampoo_kl': 'Dense Coupled KL-Shampoo',
+    'shampoo_kl_lr0.9e-3': r'Dense Coupled KL-Shampoo ($0.9\mathrm{e}{-3}$)',
+    'shampoo_kl_lr1.3e-3': r'Dense Coupled KL-Shampoo ($1.3\mathrm{e}{-3}$)',
+    'shampoo_kl': r'Dense Coupled KL-Shampoo ($1.8\mathrm{e}{-3}$)',
+    'shampoo_kl_lr2.5e-3': r'Dense Coupled KL-Shampoo ($2.5\mathrm{e}{-3}$)',
+    'shampoo_kl_1side_lr1.3e-3': r'1-sided Coupled KL-Shampoo ($1.3\mathrm{e}{-3}$)',
     'shampoo_kl_1side': '1-sided Coupled KL-Shampoo',
+    'shampoo_kl_1side_lr2.5e-3': r'1-sided Coupled KL-Shampoo ($2.5\mathrm{e}{-3}$)',
     'sf_factored_r384': r'SpikeFlat-KL (Fact.-$V, r=384$)',
     'sf_factored_r256': r'SpikeFlat-KL (Fact.-$V, r=256$)',
 }
@@ -672,7 +682,17 @@ SYS_ARM_417M = {
     'adamw': 'adamw', 'regular_soap': 'regular_soap', 'regular_soap_lr2.5e-3': 'regular_soap',
     'turbosoap_1side': 'turbosoap_1side', 'procrustes_1side_pe8': 'procrustes_1side_p10q50',
     'subspace_l_r384': 'subspace_l_r384', 'shampoo_kl': 'shampoo_2side_kl', 'shampoo_kl_1side': 'shampoo_1side_kl',
+    'shampoo_kl_lr0.9e-3': 'shampoo_2side_kl', 'shampoo_kl_lr1.3e-3': 'shampoo_2side_kl', 'shampoo_kl_lr2.5e-3': 'shampoo_2side_kl',
+    'shampoo_kl_1side_lr1.3e-3': 'shampoo_1side_kl', 'shampoo_kl_1side_lr2.5e-3': 'shampoo_1side_kl',
     'sf_factored_r384': 'sf_factored_r384', 'sf_factored_r256': 'sf_factored_r256',
+}
+# 417M Track II reference: Dense Coupled KL-Shampoo at the best of its four full-horizon learning rates (by dev CE).
+KL_REF_417M = 'shampoo_kl_lr0.9e-3'
+# Full-horizon learning-rate control (2026-12-14, dense 0.9e-3 added 2026-12-16): method -> rows in increasing learning rate.
+KL_GRID_KEY_417M = {'Dense Coupled KL-Shampoo': 'shampoo_kl', '1-sided Coupled KL-Shampoo': 'shampoo_kl_1side'}   # 1.8e-3 rows
+KL_LR_CONTROL_417M = {
+    'Dense Coupled KL-Shampoo': ['shampoo_kl_lr0.9e-3', 'shampoo_kl_lr1.3e-3', 'shampoo_kl', 'shampoo_kl_lr2.5e-3'],
+    '1-sided Coupled KL-Shampoo': ['shampoo_kl_1side_lr1.3e-3', 'shampoo_kl_1side', 'shampoo_kl_1side_lr2.5e-3'],
 }
 
 
@@ -680,9 +700,9 @@ SYS_ARM_417M = {
 # 4. Build manifest
 # =============================================================================
 def _add_derived(summary: dict[str, Any], raw: dict[str, list[dict[str, Any]]],
-                 adamw_by_seed: dict[int, dict[str, Any]], total_steps: int) -> None:
+                 adamw_by_seed: dict[int, dict[str, Any]], total_steps: int, kl_ref_key: str = 'shampoo_kl') -> None:
     """Derived comparisons quoted in the prose: time to AdamW's final loss, share of Dense KL's gain, reductions."""
-    kl_gain = summary['shampoo_kl']['paired_delta']['mean']
+    kl_gain = summary[kl_ref_key]['paired_delta']['mean']
     adamw_step = summary['adamw']['timing']['step_ms']
     for key, agg in summary.items():
         if key == 'adamw':
@@ -785,16 +805,27 @@ def build_all() -> dict[str, Any]:
         'turbosoap_1side': ['turbosoap_s206', 'turbosoap_s207'],
         'procrustes_1side_pe8': ['procrustes_1side_pe8_s206', 'procrustes_1side_pe8_s207'],
         'subspace_l_r384': ['subspace_l_r384_s206', 'subspace_l_r384_s207'],
+        'shampoo_kl_lr0.9e-3': ['shampoo_kl_2side_lr0.9e-3_s206', 'shampoo_kl_2side_lr0.9e-3_s207'],
+        'shampoo_kl_lr1.3e-3': ['shampoo_kl_2side_lr1.3e-3_s206', 'shampoo_kl_2side_lr1.3e-3_s207'],
         'shampoo_kl': ['shampoo_kl_2side_s206', 'shampoo_kl_2side_s207'],
+        'shampoo_kl_lr2.5e-3': ['shampoo_kl_2side_lr2.5e-3_s206', 'shampoo_kl_2side_lr2.5e-3_s207'],
+        'shampoo_kl_1side_lr1.3e-3': ['shampoo_kl_1side_lr1.3e-3_s206', 'shampoo_kl_1side_lr1.3e-3_s207'],
         'shampoo_kl_1side': ['shampoo_kl_1side_s206', 'shampoo_kl_1side_s207'],
+        'shampoo_kl_1side_lr2.5e-3': ['shampoo_kl_1side_lr2.5e-3_s206', 'shampoo_kl_1side_lr2.5e-3_s207'],
         'sf_factored_r384': ['sf_factored_r384_s206', 'sf_factored_r384_s207'],
         'sf_factored_r256': ['sf_factored_r256_s206', 'sf_factored_r256_s207'],
     }
-    raw_417 = {k: [load_run_sealed(run_dir_override.get(k, d417), r) for r in v] for k, v in runs_417.items()}
+    # Full-horizon learning-rate control for both coupled KL-Shampoo methods (same trainer, seeds and schedule; the
+    # 4,000-step reproduction checks in that folder match the archived 1.8e-3 runs bit for bit).
+    dlr = REPORTS / 'fw_417m_kl_lr_control_20261214'
+    run_dir_417 = dict(run_dir_override)
+    run_dir_417.update({k: dlr for k in runs_417 if '_lr0.9e-3' in k or '_lr1.3e-3' in k or (k.startswith('shampoo_kl') and '_lr2.5e-3' in k)})
+    raw_417 = {k: [load_run_sealed(run_dir_417.get(k, d417), r) for r in v] for k, v in runs_417.items()}
     adamw_417_by_seed = {r['seed']: r for r in raw_417['adamw']}
     reg_417_by_seed = {r['seed']: r for r in raw_417['regular_soap']}
     reg25_417_by_seed = {r['seed']: r for r in raw_417['regular_soap_lr2.5e-3']}
-    kl_417_by_seed = {r['seed']: r for r in raw_417['shampoo_kl']}
+    kl_417_by_seed = {r['seed']: r for r in raw_417[KL_REF_417M]}
+    kl_grid_by_seed = {m_: {r['seed']: r for r in raw_417[KL_GRID_KEY_417M[m_]]} for m_ in KL_LR_CONTROL_417M}
     summary_417: dict[str, Any] = {}
     for key in runs_417:
         agg = aggregate_seeds(raw_417[key], ref_by_seed=adamw_417_by_seed)
@@ -802,6 +833,9 @@ def build_all() -> dict[str, Any]:
         agg['paired_delta_soap_nom'] = aggregate_seeds(raw_417[key], ref_by_seed=reg_417_by_seed)['paired_delta']
         agg['paired_delta_soap_tuned'] = aggregate_seeds(raw_417[key], ref_by_seed=reg25_417_by_seed)['paired_delta']
         agg['paired_delta_kl'] = aggregate_seeds(raw_417[key], ref_by_seed=kl_417_by_seed)['paired_delta']
+        for m_, ks in KL_LR_CONTROL_417M.items():
+            if key in ks:   # paired difference to the same method at the 1.8e-3 grid rate
+                agg['paired_delta_same_method_grid'] = aggregate_seeds(raw_417[key], ref_by_seed=kl_grid_by_seed[m_])['paired_delta']
         agg['label'] = LABELS_417M[key]
         agg['state'] = check_measured(state_accounting('417m', STATE_417M[key]), agg['mat_mb'], f'417m/{key}')
         agg['state_elem_ratio'] = agg['state']['state_elem_ratio']
@@ -820,7 +854,7 @@ def build_all() -> dict[str, Any]:
             'est_1gpu_hours': STEPS_417M * est_step / 3.6e6,
         }
         summary_417[key] = agg
-    _add_derived(summary_417, raw_417, adamw_417_by_seed, STEPS_417M)
+    _add_derived(summary_417, raw_417, adamw_417_by_seed, STEPS_417M, kl_ref_key=KL_REF_417M)
 
     # Archived 417M dual-cap w=256 runs (appendix ledger only)
     runs_417_arch = {
@@ -1120,7 +1154,8 @@ GROUPS_417M = [
     ('Track I: SOAP (moments in the rotated basis)', [
         'regular_soap_lr2.5e-3', 'regular_soap', 'turbosoap_1side', 'procrustes_1side_pe8', 'subspace_l_r384',
     ]),
-    ('Track II: coupled KL-Shampoo (moments in parameter coordinates)', ['shampoo_kl', 'shampoo_kl_1side', 'sf_factored_r384', 'sf_factored_r256']),
+    ('Track II: coupled KL-Shampoo (moments in parameter coordinates)',
+     ['shampoo_kl_lr0.9e-3', 'shampoo_kl', 'shampoo_kl_1side', 'sf_factored_r384', 'sf_factored_r256']),
 ]
 # Row -> manifest field with the paired difference to its track reference (None: the reference row itself).
 DELTA_REF_124M = {
@@ -1130,7 +1165,8 @@ DELTA_REF_124M = {
 DELTA_REF_417M = {
     'regular_soap_lr2.5e-3': None, 'regular_soap': 'paired_delta_soap_tuned', 'turbosoap_1side': 'paired_delta_soap_tuned',
     'procrustes_1side_pe8': 'paired_delta_soap_tuned', 'subspace_l_r384': 'paired_delta_soap_tuned',
-    'shampoo_kl': None, 'shampoo_kl_1side': 'paired_delta_kl', 'sf_factored_r384': 'paired_delta_kl', 'sf_factored_r256': 'paired_delta_kl',
+    'shampoo_kl_lr0.9e-3': None, 'shampoo_kl_lr1.3e-3': 'paired_delta_kl', 'shampoo_kl': 'paired_delta_kl', 'shampoo_kl_1side': 'paired_delta_kl',
+    'sf_factored_r384': 'paired_delta_kl', 'sf_factored_r256': 'paired_delta_kl',
 }
 
 
@@ -1151,7 +1187,9 @@ def render_tab_417m(m: dict[str, Any]) -> str:
         r'\caption{\textbf{417M FineWeb-Edu, full horizon (4.19B tokens, 32{,}000 steps, $n=2$ seeds).} '
         rf'Columns as in \Cref{{tab:124m}} (evaluation SE $\approx${se}; per-seed values in \Cref{{tab:per_seed_417m}}). '
         r'The Track~I reference is two-sided SOAP at the better of its two learning rates ($2.5\mathrm{e}{-3}$), which also uses overlap $V$ transport; '
-        r'the $1.8\mathrm{e}{-3}$ row is the rate chosen on the 1,500-step grid.}'
+        r'the $1.8\mathrm{e}{-3}$ row is the rate chosen on the 1,500-step grid. '
+        r'The Track~II reference is Dense Coupled KL-Shampoo at the best of its four full-horizon learning rates ($0.9\mathrm{e}{-3}$, the lowest tested; \Cref{tab:kl_lr_control}); '
+        r'its $1.8\mathrm{e}{-3}$ row and the 1-sided row use the short-run choice, which for the 1-sided method is also its best full-horizon rate.}'
     )
     return _render_main(d, GROUPS_417M, cap, 'tab:417m', DELTA_REF_417M)
 
@@ -1179,6 +1217,7 @@ def render_tab_timing_appendix(m: dict[str, Any]) -> str:
                     continue
                 seen.add(sig)
                 lab = r['label'].replace(r', $1.8\mathrm{e}{-3}$', '').replace(r', $2.5\mathrm{e}{-3}$', '')
+                lab = lab.replace(r' ($0.9\mathrm{e}{-3}$)', '').replace(r' ($1.3\mathrm{e}{-3}$)', '').replace(r' ($1.8\mathrm{e}{-3}$)', '')
                 lines.append(
                     f"{lab} & {fmt_ms(t['opt_ord_ms'])} & {fmt_ms(t['opt_ref_ms'])} & {t['opt_mean_ms']:.1f} & "
                     f"{t['fb_med_ms']:.0f} & {t['step_ms']:.0f} \\\\"
@@ -1225,7 +1264,7 @@ def render_tab_abl_tracking(m: dict[str, Any]) -> str:
         lines.append(_abl_row(lad[rname], rname == 'rung0_reg_fp32_perm', 'delta_vs_r0', 'delta_vs_r0_se'))
     for rname in ['procrustes_2side_pe8_p3', 'procrustes_2side_pe8_fp32z1', 'procrustes_2side_pe5_fp32z1']:
         lines.append(_abl_row(alg[rname], False, 'delta_vs_r0', 'delta_vs_r0_se'))
-    lines += [r'\midrule', r'\multicolumn{7}{@{}l}{\textit{Part B: warm-started subspace iteration vs.\ a tangent update with one Newton--Schulz retraction (reference: R4)}} \\']
+    lines += [r'\midrule', r'\multicolumn{7}{@{}l}{\textit{Part B: warm-started subspace iteration vs.\ a clamped tangent update (reference: R4)}} \\']
     lines.append(_abl_row(lad['rung4_turbosoap_1side'], True))
     for rname in ['turbo_1side_tangent_ns1_f2', 'turbo_1side_tangent_ns1_f10']:
         lines.append(_abl_row(alg[rname], False))
@@ -1242,7 +1281,7 @@ def render_tab_abl_lowrank(m: dict[str, Any]) -> str:
         r'$\Delta$: paired per-window difference to the block reference (block-bootstrap SE). '
         r'Repairs: rejected panel updates / Householder QR fallbacks / sketch fallbacks. Parts A--B are in \Cref{tab:abl_tracking}.}'
     )
-    lines = HEADER + _table_open('3.2pt', '1.12', cap, 'tab:abl_lowrank', ABL_COLSPEC, placement='b')
+    lines = HEADER + _table_open('3.2pt', '1.12', cap, 'tab:abl_lowrank', ABL_COLSPEC, placement='t')
     lines.append(ABL_HEAD)
     lines += [r'\midrule', r'\multicolumn{7}{@{}l}{\textit{Part C: CoreRes-SOAP ($r=384$), one compressed axis vs.\ both (reference: hybrid)}} \\']
     lines.append(_abl_row(lad['alt_subspace_l_r384'], True))
@@ -1346,6 +1385,33 @@ def render_tab_systems(m: dict[str, Any]) -> str:
         lines.append(
             f"{label} & {ratios} & {sc['70b'][key]['gib_analytic']:.0f} & {trio(s7, arm)} & {trio(s70, arm)} \\\\"
         )
+    return '\n'.join(lines + _table_close())
+
+
+def render_tab_kl_lr_control(m: dict[str, Any]) -> str:
+    d = m['exp_417m']
+    cap = (
+        r'\caption{\textbf{Full-horizon learning-rate control for coupled KL-Shampoo at 417M} (32{,}000 steps, seeds 206 and 207). '
+        r'Dev and held-out CE are seed means ($\pm$ SD); $\Delta$: paired held-out difference to the same method at $1.8\mathrm{e}{-3}$, the rate chosen on short runs (evaluation SE in brackets). '
+        r'The 1-sided method is best at $1.8\mathrm{e}{-3}$ on both seeds and was not run at $0.9\mathrm{e}{-3}$. The dense method is best at $0.9\mathrm{e}{-3}$ on both seeds, the lowest rate tested, so its optimum is not bracketed from below; '
+        r'its held-out gain per step down in rate shrinks from $0.004$ to $0.003$ to $0.001$. Per-seed values are in \Cref{tab:per_seed_417m}.}'
+    )
+    lines = HEADER + _table_open('5.0pt', '1.12', cap, 'tab:kl_lr_control', r'@{}>{\raggedright\arraybackslash}Xcccc@{}', placement='t')
+    lines.append(r'Method & \shortstack{Matrix\\learning rate} & Dev CE & Held-out CE & \shortstack{$\Delta$ vs.\\$1.8\mathrm{e}{-3}$} \\')
+    for method, keys in KL_LR_CONTROL_417M.items():
+        lines.append(r'\midrule')
+        best_dev = min(d[k]['dev_mean'] for k in keys)
+        for i, k in enumerate(keys):
+            r = d[k]
+            mant = f"{r['lr'] * 1e3:.1f}"
+            dev_s = f"{r['dev_mean']:.4f}"
+            if abs(r['dev_mean'] - best_dev) < 5e-9:
+                dev_s = rf'\textbf{{{dev_s}}}'
+            delta_s = 'ref.' if k == KL_GRID_KEY_417M[method] else fmt_delta(r['paired_delta_same_method_grid'], False)
+            lines.append(
+                f"{method if i == 0 else ''} & ${mant}\\mathrm{{e}}{{-3}}$ & {dev_s}\\,{{\\scriptsize$\\pm${r['dev_sd']:.4f}}} & "
+                f"{r['sealed_mean']:.4f}\\,{{\\scriptsize$\\pm${r['sealed_sd']:.4f}}} & {delta_s} \\\\"
+            )
     return '\n'.join(lines + _table_close())
 
 
@@ -1464,6 +1530,7 @@ def main() -> None:
         'tab_transport_appendix_generated.tex': render_tab_transport_appendix(manifest),
         'tab_systems_generated.tex': render_tab_systems(manifest),
         'appendix_per_seed_generated.tex': render_per_seed_appendix(manifest),
+        'tab_kl_lr_control_generated.tex': render_tab_kl_lr_control(manifest),
     }
     for fname, content in outputs.items():
         (SEC_DIR / fname).write_text(content)

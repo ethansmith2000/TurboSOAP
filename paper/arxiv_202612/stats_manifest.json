@@ -2344,9 +2344,9 @@
       },
       "paired_delta_kl": {
         "n_pairs": 2,
-        "mean": 0.05316281318664551,
-        "sd": 0.00164102969362017,
-        "eval_se": 0.0003596249637967951
+        "mean": 0.056998610496520996,
+        "sd": 0.0003579110375545121,
+        "eval_se": 0.0005413252263934551
       },
       "label": "AdamW (FP32)",
       "state": {
@@ -2489,9 +2489,9 @@
       },
       "paired_delta_kl": {
         "n_pairs": 2,
-        "mean": 0.011458039283752441,
-        "sd": 0.001686379702617892,
-        "eval_se": 0.000278472229634433
+        "mean": 0.01529383659362793,
+        "sd": 0.0003125610285567901,
+        "eval_se": 0.00048036926113372594
       },
       "label": "2-sided SOAP (FP32, $1.8\\mathrm{e}{-3}$)",
       "state": {
@@ -2538,7 +2538,7 @@
         "frac_steps_mean": 0.8338805045381211,
         "frac_time_vs_adamw": 0.9503909918675179
       },
-      "gain_frac_of_dense_kl": 0.7844726680748584
+      "gain_frac_of_dense_kl": 0.7316805364130514
     },
     "regular_soap_lr2.5e-3": {
       "pending": false,
@@ -2653,9 +2653,9 @@
       },
       "paired_delta_kl": {
         "n_pairs": 2,
-        "mean": 0.00831902027130127,
-        "sd": 0.0034973454894339866,
-        "eval_se": 0.0003484517225471492
+        "mean": 0.012154817581176758,
+        "sd": 0.0014984047582593046,
+        "eval_se": 0.0006370463541837398
       },
       "label": "2-sided SOAP (FP32, $2.5\\mathrm{e}{-3}$)",
       "state": {
@@ -2702,7 +2702,7 @@
         "frac_steps_mean": 0.8390357356118519,
         "frac_time_vs_adamw": 0.9562665161744244
       },
-      "gain_frac_of_dense_kl": 0.8435180575923509
+      "gain_frac_of_dense_kl": 0.7867523879039359
     },
     "turbosoap_1side": {
       "pending": false,
@@ -2814,9 +2814,9 @@
       },
       "paired_delta_kl": {
         "n_pairs": 2,
-        "mean": 0.005175232887268066,
-        "sd": 0.0003939887398798374,
-        "eval_se": 0.0002706334846407636
+        "mean": 0.009011030197143555,
+        "sd": 0.0023929294710545194,
+        "eval_se": 0.00041037926410305165
       },
       "label": "1-sided SOAP",
       "state": {
@@ -2865,7 +2865,7 @@
         "frac_steps_mean": 0.8130200859984176,
         "frac_time_vs_adamw": 0.8282945055890581
       },
-      "gain_frac_of_dense_kl": 0.9026531408505657
+      "gain_frac_of_dense_kl": 0.8419078970759549
     },
     "procrustes_1side_pe8": {
       "pending": false,
@@ -2993,9 +2993,9 @@
       },
       "paired_delta_kl": {
         "n_pairs": 2,
-        "mean": 0.007846236228942871,
-        "sd": 0.0002894645555728202,
-        "eval_se": 0.00026346545622206485
+        "mean": 0.01168203353881836,
+        "sd": 0.001709476175601862,
+        "eval_se": 0.00046493867694117485
       },
       "label": "1-sided ProcrustesSOAP",
       "state": {
@@ -3044,7 +3044,7 @@
         "frac_steps_mean": 0.8188296733266968,
         "frac_time_vs_adamw": 0.8299864861254302
       },
-      "gain_frac_of_dense_kl": 0.8524111919849673
+      "gain_frac_of_dense_kl": 0.7950470469884281
     },
     "subspace_l_r384": {
       "pending": false,
@@ -3159,9 +3159,9 @@
       },
       "paired_delta_kl": {
         "n_pairs": 2,
-        "mean": 0.011231184005737305,
-        "sd": 0.002062161003941023,
-        "eval_se": 0.0002883390240863789
+        "mean": 0.015066981315612793,
+        "sd": 6.322027276634104e-05,
+        "eval_se": 0.0005461908718361651
       },
       "label": "CoreRes-SOAP (hybrid, $r=384$)",
       "state": {
@@ -3211,7 +3211,349 @@
         "frac_steps_mean": 0.8338259812740577,
         "frac_time_vs_adamw": 0.8551520533077673
       },
-      "gain_frac_of_dense_kl": 0.788739847789722
+      "gain_frac_of_dense_kl": 0.7356605505930284
+    },
+    "shampoo_kl_lr0.9e-3": {
+      "pending": false,
+      "n_seeds": 2,
+      "seeds": [
+        206,
+        207
+      ],
+      "lr": 0.0009,
+      "world_sizes": [
+        1
+      ],
+      "sealed_mean": 2.764805555343628,
+      "sealed_sd": 0.0006989633357046666,
+      "sealed_eval_se": 0.013041935227021946,
+      "sealed_ppl": 15.875952696302988,
+      "dev_mean": 2.7978814840316772,
+      "dev_sd": 0.0015420688933165908,
+      "fq_mean": 2.8219035148620604,
+      "fq_sd": 0.001722625992337261,
+      "opt_ms_mean": 262.67833249318585,
+      "step_ms_mean": 2802.982225984533,
+      "mat_mb": 7632.000034332275,
+      "aux_mb": 589.2599563598633,
+      "peak_mem_gib": 19.485053062438965,
+      "fb_qr_total": 2,
+      "fb_proc_total": 0,
+      "fb_ref_total": 0,
+      "graph_breaks_total": 0,
+      "per_seed": [
+        {
+          "missing": false,
+          "run_name": "shampoo_kl_2side_lr0.9e-3_s206",
+          "seed": 206,
+          "lr": 0.0009,
+          "aux_lr": 0.0006,
+          "warmup_steps": 500,
+          "steps": 32000,
+          "tokens_total": 4194304000,
+          "world_size": 1,
+          "final_dev_ce": 2.7989718914031982,
+          "fq_dev_ce": 2.8231215953826903,
+          "sealed_ce": 2.7652997970581055,
+          "sealed_ppl": 15.883801193750225,
+          "sealed_se": 0.013115945895106082,
+          "opt_ms": 262.6235861630421,
+          "step_ms": 2791.6263276748655,
+          "mat_mb": 7632.000034332275,
+          "aux_mb": 589.2599563598633,
+          "peak_mem_gib": 19.485053062438965,
+          "graph_breaks": 0,
+          "fallbacks": {
+            "proc": 0,
+            "qr": 0,
+            "refresh": 0,
+            "fallback_causes": null
+          }
+        },
+        {
+          "missing": false,
+          "run_name": "shampoo_kl_2side_lr0.9e-3_s207",
+          "seed": 207,
+          "lr": 0.0009,
+          "aux_lr": 0.0006,
+          "warmup_steps": 500,
+          "steps": 32000,
+          "tokens_total": 4194304000,
+          "world_size": 1,
+          "final_dev_ce": 2.7967910766601562,
+          "fq_dev_ce": 2.8206854343414305,
+          "sealed_ce": 2.7643113136291504,
+          "sealed_ppl": 15.868108076952149,
+          "sealed_se": 0.01297297212218015,
+          "opt_ms": 262.73307882332955,
+          "step_ms": 2814.3381242942005,
+          "mat_mb": 7632.000034332275,
+          "aux_mb": 589.2599563598633,
+          "peak_mem_gib": 19.485053062438965,
+          "graph_breaks": 0,
+          "fallbacks": {
+            "proc": 0,
+            "qr": 2,
+            "refresh": 0,
+            "fallback_causes": null
+          }
+        }
+      ],
+      "paired_delta": {
+        "n_pairs": 2,
+        "mean": -0.056998610496520996,
+        "sd": 0.0003579110375545121,
+        "eval_se": 0.0005413252263934551
+      },
+      "paired_delta_adamw": {
+        "n_pairs": 2,
+        "mean": -0.056998610496520996,
+        "sd": 0.0003579110375545121,
+        "eval_se": 0.0005413252263934551
+      },
+      "paired_delta_soap_nom": {
+        "n_pairs": 2,
+        "mean": -0.01529383659362793,
+        "sd": 0.0003125610285567901,
+        "eval_se": 0.00048036926113372594
+      },
+      "paired_delta_soap_tuned": {
+        "n_pairs": 2,
+        "mean": -0.012154817581176758,
+        "sd": 0.0014984047582593046,
+        "eval_se": 0.0006370463541837398
+      },
+      "paired_delta_kl": {
+        "n_pairs": 2,
+        "mean": 0.0,
+        "sd": 0.0,
+        "eval_se": 0.0
+      },
+      "paired_delta_same_method_grid": {
+        "n_pairs": 2,
+        "mean": -0.0038357973098754883,
+        "sd": 0.0019989407311746823,
+        "eval_se": 0.0004292347839013457
+      },
+      "label": "Dense Coupled KL-Shampoo ($0.9\\mathrm{e}{-3}$)",
+      "state": {
+        "kind": "shampoo_kl",
+        "config": {
+          "cap": 10000
+        },
+        "p_mat": 339738624,
+        "state_elems": 3085959168,
+        "state_bytes": 8002732032,
+        "state_elem_ratio": 9.083333333333334,
+        "bytes_per_param": 23.555555555555557,
+        "mib_analytic": 7632.0,
+        "gib_analytic": 7.453125,
+        "mib_measured": 7632.000034332275,
+        "rel_err_vs_measured": -4.498463736397078e-09
+      },
+      "state_elem_ratio": 9.083333333333334,
+      "bytes_per_param": 23.555555555555557,
+      "timing": {
+        "source": "systems_bench_steady_20261212 full_models[417m] (unloaded 1-GPU, bs=128, 20261212 preset median fb + opt)",
+        "fb_med_ms": 2518.15,
+        "opt_ord_ms": 67.29,
+        "opt_ref_ms": 1065.36,
+        "opt_mean_ms": 266.57,
+        "step_ms": 2784.7200000000003,
+        "opt_pct": 9.572596167657789,
+        "est_1gpu_hours": 24.753066666666673
+      },
+      "reach_adamw": {
+        "definition": "first step at which dev CE <= same-seed AdamW final dev CE (linear interpolation on the eval grid)",
+        "steps_by_seed": [
+          24330.48928608916,
+          24101.0779342723
+        ],
+        "eval_brackets_by_seed": [
+          [
+            24000,
+            27200
+          ],
+          [
+            24000,
+            27200
+          ]
+        ],
+        "frac_steps_mean": 0.7567432378181478,
+        "frac_time_vs_adamw": 0.8341915576946031
+      },
+      "gain_frac_of_dense_kl": 1.0
+    },
+    "shampoo_kl_lr1.3e-3": {
+      "pending": false,
+      "n_seeds": 2,
+      "seeds": [
+        206,
+        207
+      ],
+      "lr": 0.0013,
+      "world_sizes": [
+        1
+      ],
+      "sealed_mean": 2.7659589052200317,
+      "sealed_sd": 0.0015639852545422557,
+      "sealed_eval_se": 0.012947170617312766,
+      "sealed_ppl": 15.894273787666375,
+      "dev_mean": 2.7991151809692383,
+      "dev_sd": 0.0012145035866899224,
+      "fq_mean": 2.826431965827942,
+      "fq_sd": 0.0014837376549775136,
+      "opt_ms_mean": 256.7547068646926,
+      "step_ms_mean": 2800.654792356312,
+      "mat_mb": 7632.000034332275,
+      "aux_mb": 589.2599563598633,
+      "peak_mem_gib": 19.485053062438965,
+      "fb_qr_total": 3,
+      "fb_proc_total": 0,
+      "fb_ref_total": 0,
+      "graph_breaks_total": 0,
+      "per_seed": [
+        {
+          "missing": false,
+          "run_name": "shampoo_kl_2side_lr1.3e-3_s206",
+          "seed": 206,
+          "lr": 0.0013,
+          "aux_lr": 0.0006,
+          "warmup_steps": 500,
+          "steps": 32000,
+          "tokens_total": 4194304000,
+          "world_size": 1,
+          "final_dev_ce": 2.799973964691162,
+          "fq_dev_ce": 2.8274811267852784,
+          "sealed_ce": 2.7670648097991943,
+          "sealed_ppl": 15.911861060961181,
+          "sealed_se": 0.01297486058088437,
+          "opt_ms": 257.64115842301254,
+          "step_ms": 2790.4122955899857,
+          "mat_mb": 7632.000034332275,
+          "aux_mb": 589.2599563598633,
+          "peak_mem_gib": 19.485053062438965,
+          "graph_breaks": 0,
+          "fallbacks": {
+            "proc": 0,
+            "qr": 1,
+            "refresh": 0,
+            "fallback_causes": null
+          }
+        },
+        {
+          "missing": false,
+          "run_name": "shampoo_kl_2side_lr1.3e-3_s207",
+          "seed": 207,
+          "lr": 0.0013,
+          "aux_lr": 0.0006,
+          "warmup_steps": 500,
+          "steps": 32000,
+          "tokens_total": 4194304000,
+          "world_size": 1,
+          "final_dev_ce": 2.7982563972473145,
+          "fq_dev_ce": 2.8253828048706056,
+          "sealed_ce": 2.764853000640869,
+          "sealed_ppl": 15.876705953466764,
+          "sealed_se": 0.012923516421585155,
+          "opt_ms": 255.86825530637262,
+          "step_ms": 2810.897289122638,
+          "mat_mb": 7632.000034332275,
+          "aux_mb": 589.2599563598633,
+          "peak_mem_gib": 19.485053062438965,
+          "graph_breaks": 0,
+          "fallbacks": {
+            "proc": 0,
+            "qr": 2,
+            "refresh": 0,
+            "fallback_causes": null
+          }
+        }
+      ],
+      "paired_delta": {
+        "n_pairs": 2,
+        "mean": -0.05584526062011719,
+        "sd": 0.000507110881283077,
+        "eval_se": 0.0004351709417264086
+      },
+      "paired_delta_adamw": {
+        "n_pairs": 2,
+        "mean": -0.05584526062011719,
+        "sd": 0.000507110881283077,
+        "eval_se": 0.0004351709417264086
+      },
+      "paired_delta_soap_nom": {
+        "n_pairs": 2,
+        "mean": -0.014140486717224121,
+        "sd": 0.000552460890280799,
+        "eval_se": 0.00035665844190166493
+      },
+      "paired_delta_soap_tuned": {
+        "n_pairs": 2,
+        "mean": -0.01100146770477295,
+        "sd": 0.002363426677096894,
+        "eval_se": 0.000483584159899206
+      },
+      "paired_delta_kl": {
+        "n_pairs": 2,
+        "mean": 0.0011533498764038086,
+        "sd": 0.0008650219188375891,
+        "eval_se": 0.00030050719604496513
+      },
+      "paired_delta_same_method_grid": {
+        "n_pairs": 2,
+        "mean": -0.0026824474334716797,
+        "sd": 0.001133918812337093,
+        "eval_se": 0.0003082744550695005
+      },
+      "label": "Dense Coupled KL-Shampoo ($1.3\\mathrm{e}{-3}$)",
+      "state": {
+        "kind": "shampoo_kl",
+        "config": {
+          "cap": 10000
+        },
+        "p_mat": 339738624,
+        "state_elems": 3085959168,
+        "state_bytes": 8002732032,
+        "state_elem_ratio": 9.083333333333334,
+        "bytes_per_param": 23.555555555555557,
+        "mib_analytic": 7632.0,
+        "gib_analytic": 7.453125,
+        "mib_measured": 7632.000034332275,
+        "rel_err_vs_measured": -4.498463736397078e-09
+      },
+      "state_elem_ratio": 9.083333333333334,
+      "bytes_per_param": 23.555555555555557,
+      "timing": {
+        "source": "systems_bench_steady_20261212 full_models[417m] (unloaded 1-GPU, bs=128, 20261212 preset median fb + opt)",
+        "fb_med_ms": 2518.15,
+        "opt_ord_ms": 67.29,
+        "opt_ref_ms": 1065.36,
+        "opt_mean_ms": 266.57,
+        "step_ms": 2784.7200000000003,
+        "opt_pct": 9.572596167657789,
+        "est_1gpu_hours": 24.753066666666673
+      },
+      "reach_adamw": {
+        "definition": "first step at which dev CE <= same-seed AdamW final dev CE (linear interpolation on the eval grid)",
+        "steps_by_seed": [
+          25089.929059117403,
+          24956.94879292054
+        ],
+        "eval_brackets_by_seed": [
+          [
+            24000,
+            27200
+          ],
+          [
+            24000,
+            27200
+          ]
+        ],
+        "frac_steps_mean": 0.7819824664380929,
+        "frac_time_vs_adamw": 0.8620138762635624
+      },
+      "gain_frac_of_dense_kl": 0.979765298375577
     },
     "shampoo_kl": {
       "pending": false,
@@ -3325,11 +3667,17 @@
       },
       "paired_delta_kl": {
         "n_pairs": 2,
+        "mean": 0.0038357973098754883,
+        "sd": 0.0019989407311746823,
+        "eval_se": 0.0004292347839013457
+      },
+      "paired_delta_same_method_grid": {
+        "n_pairs": 2,
         "mean": 0.0,
         "sd": 0.0,
         "eval_se": 0.0
       },
-      "label": "Dense Coupled KL-Shampoo",
+      "label": "Dense Coupled KL-Shampoo ($1.8\\mathrm{e}{-3}$)",
       "state": {
         "kind": "shampoo_kl",
         "config": {
@@ -3376,7 +3724,349 @@
         "frac_steps_mean": 0.8059318717915062,
         "frac_time_vs_adamw": 0.8884143655698497
       },
-      "gain_frac_of_dense_kl": 1.0
+      "gain_frac_of_dense_kl": 0.9327036698533272
+    },
+    "shampoo_kl_lr2.5e-3": {
+      "pending": false,
+      "n_seeds": 2,
+      "seeds": [
+        206,
+        207
+      ],
+      "lr": 0.0025,
+      "world_sizes": [
+        1
+      ],
+      "sealed_mean": 2.7721747159957886,
+      "sealed_sd": 3.523476535510741e-05,
+      "sealed_eval_se": 0.012767364081329332,
+      "sealed_ppl": 15.993377271116268,
+      "dev_mean": 2.804877996444702,
+      "dev_sd": 0.00034155806033228523,
+      "fq_mean": 2.8395919799804688,
+      "fq_sd": 0.0011844275955927995,
+      "opt_ms_mean": 264.4590803195803,
+      "step_ms_mean": 2808.0306220635202,
+      "mat_mb": 7632.000034332275,
+      "aux_mb": 589.2599563598633,
+      "peak_mem_gib": 19.485053062438965,
+      "fb_qr_total": 30,
+      "fb_proc_total": 0,
+      "fb_ref_total": 0,
+      "graph_breaks_total": 0,
+      "per_seed": [
+        {
+          "missing": false,
+          "run_name": "shampoo_kl_2side_lr2.5e-3_s206",
+          "seed": 206,
+          "lr": 0.0025,
+          "aux_lr": 0.0006,
+          "warmup_steps": 500,
+          "steps": 32000,
+          "tokens_total": 4194304000,
+          "world_size": 1,
+          "final_dev_ce": 2.805119514465332,
+          "fq_dev_ce": 2.840429496765137,
+          "sealed_ce": 2.7721498012542725,
+          "sealed_ppl": 15.992978805219446,
+          "sealed_se": 0.012824106560880873,
+          "opt_ms": 263.9636419663338,
+          "step_ms": 2795.339239416424,
+          "mat_mb": 7632.000034332275,
+          "aux_mb": 589.2599563598633,
+          "peak_mem_gib": 19.485053062438965,
+          "graph_breaks": 0,
+          "fallbacks": {
+            "proc": 0,
+            "qr": 12,
+            "refresh": 0,
+            "fallback_causes": null
+          }
+        },
+        {
+          "missing": false,
+          "run_name": "shampoo_kl_2side_lr2.5e-3_s207",
+          "seed": 207,
+          "lr": 0.0025,
+          "aux_lr": 0.0006,
+          "warmup_steps": 500,
+          "steps": 32000,
+          "tokens_total": 4194304000,
+          "world_size": 1,
+          "final_dev_ce": 2.8046364784240723,
+          "fq_dev_ce": 2.8387544631958006,
+          "sealed_ce": 2.7721996307373047,
+          "sealed_ppl": 15.993775746940887,
+          "sealed_se": 0.01271633884634871,
+          "opt_ms": 264.95451867282685,
+          "step_ms": 2820.722004710616,
+          "mat_mb": 7632.000034332275,
+          "aux_mb": 589.2599563598633,
+          "peak_mem_gib": 19.485053062438965,
+          "graph_breaks": 0,
+          "fallbacks": {
+            "proc": 0,
+            "qr": 18,
+            "refresh": 0,
+            "fallback_causes": null
+          }
+        }
+      ],
+      "paired_delta": {
+        "n_pairs": 2,
+        "mean": -0.04962944984436035,
+        "sd": 0.0010921091386142862,
+        "eval_se": 0.0003783668991501266
+      },
+      "paired_delta_adamw": {
+        "n_pairs": 2,
+        "mean": -0.04962944984436035,
+        "sd": 0.0010921091386142862,
+        "eval_se": 0.0003783668991501266
+      },
+      "paired_delta_soap_nom": {
+        "n_pairs": 2,
+        "mean": -0.007924675941467285,
+        "sd": 0.0010467591296165642,
+        "eval_se": 0.00026683255275223764
+      },
+      "paired_delta_soap_tuned": {
+        "n_pairs": 2,
+        "mean": -0.004785656929016113,
+        "sd": 0.0007642066571995306,
+        "eval_se": 0.0002809005185377565
+      },
+      "paired_delta_kl": {
+        "n_pairs": 2,
+        "mean": 0.0073691606521606445,
+        "sd": 0.0007341981010597741,
+        "eval_se": 0.0005252853445769316
+      },
+      "paired_delta_same_method_grid": {
+        "n_pairs": 2,
+        "mean": 0.0035333633422851562,
+        "sd": 0.0027331388322344562,
+        "eval_se": 0.0002718255375459554
+      },
+      "label": "Dense Coupled KL-Shampoo ($2.5\\mathrm{e}{-3}$)",
+      "state": {
+        "kind": "shampoo_kl",
+        "config": {
+          "cap": 10000
+        },
+        "p_mat": 339738624,
+        "state_elems": 3085959168,
+        "state_bytes": 8002732032,
+        "state_elem_ratio": 9.083333333333334,
+        "bytes_per_param": 23.555555555555557,
+        "mib_analytic": 7632.0,
+        "gib_analytic": 7.453125,
+        "mib_measured": 7632.000034332275,
+        "rel_err_vs_measured": -4.498463736397078e-09
+      },
+      "state_elem_ratio": 9.083333333333334,
+      "bytes_per_param": 23.555555555555557,
+      "timing": {
+        "source": "systems_bench_steady_20261212 full_models[417m] (unloaded 1-GPU, bs=128, 20261212 preset median fb + opt)",
+        "fb_med_ms": 2518.15,
+        "opt_ord_ms": 67.29,
+        "opt_ref_ms": 1065.36,
+        "opt_mean_ms": 266.57,
+        "step_ms": 2784.7200000000003,
+        "opt_pct": 9.572596167657789,
+        "est_1gpu_hours": 24.753066666666673
+      },
+      "reach_adamw": {
+        "definition": "first step at which dev CE <= same-seed AdamW final dev CE (linear interpolation on the eval grid)",
+        "steps_by_seed": [
+          26580.241101050025,
+          26428.365425396558
+        ],
+        "eval_brackets_by_seed": [
+          [
+            24000,
+            27200
+          ],
+          [
+            24000,
+            27200
+          ]
+        ],
+        "frac_steps_mean": 0.8282594769757279,
+        "frac_time_vs_adamw": 0.9130270727833523
+      },
+      "gain_frac_of_dense_kl": 0.8707133281326142
+    },
+    "shampoo_kl_1side_lr1.3e-3": {
+      "pending": false,
+      "n_seeds": 2,
+      "seeds": [
+        206,
+        207
+      ],
+      "lr": 0.0013,
+      "world_sizes": [
+        2
+      ],
+      "sealed_mean": 2.767580509185791,
+      "sealed_sd": 0.0035706810058429425,
+      "sealed_eval_se": 0.013002348364151513,
+      "sealed_ppl": 15.920068914160458,
+      "dev_mean": 2.800832748413086,
+      "dev_sd": 0.003876835713426077,
+      "fq_mean": 2.8282780170440676,
+      "fq_sd": 0.004319681080099554,
+      "opt_ms_mean": 73.66363101792851,
+      "step_ms_mean": 1741.9993807011115,
+      "mat_mb": 3024.0000343322754,
+      "aux_mb": 589.2599563598633,
+      "peak_mem_gib": 16.819162845611572,
+      "fb_qr_total": 6,
+      "fb_proc_total": 0,
+      "fb_ref_total": 0,
+      "graph_breaks_total": 0,
+      "per_seed": [
+        {
+          "missing": false,
+          "run_name": "shampoo_kl_1side_lr1.3e-3_s206",
+          "seed": 206,
+          "lr": 0.0013,
+          "aux_lr": 0.0006,
+          "warmup_steps": 500,
+          "steps": 32000,
+          "tokens_total": 4194304000,
+          "world_size": 2,
+          "final_dev_ce": 2.8035740852355957,
+          "fq_dev_ce": 2.831332492828369,
+          "sealed_ce": 2.7701053619384766,
+          "sealed_ppl": 15.96031553099135,
+          "sealed_se": 0.013062368220961742,
+          "opt_ms": 73.38446290786635,
+          "step_ms": 1742.001762709661,
+          "mat_mb": 3024.0000343322754,
+          "aux_mb": 589.2599563598633,
+          "peak_mem_gib": 16.819162845611572,
+          "graph_breaks": 0,
+          "fallbacks": {
+            "proc": 0,
+            "qr": 3,
+            "refresh": 0,
+            "fallback_causes": null
+          }
+        },
+        {
+          "missing": false,
+          "run_name": "shampoo_kl_1side_lr1.3e-3_s207",
+          "seed": 207,
+          "lr": 0.0013,
+          "aux_lr": 0.0006,
+          "warmup_steps": 500,
+          "steps": 32000,
+          "tokens_total": 4194304000,
+          "world_size": 2,
+          "final_dev_ce": 2.798091411590576,
+          "fq_dev_ce": 2.8252235412597657,
+          "sealed_ce": 2.7650556564331055,
+          "sealed_ppl": 15.87992378593505,
+          "sealed_se": 0.012946514092311947,
+          "opt_ms": 73.94279912799068,
+          "step_ms": 1741.996998692562,
+          "mat_mb": 3024.0000343322754,
+          "aux_mb": 589.2599563598633,
+          "peak_mem_gib": 16.819162845611572,
+          "graph_breaks": 0,
+          "fallbacks": {
+            "proc": 0,
+            "qr": 3,
+            "refresh": 0,
+            "fallback_causes": null
+          }
+        }
+      ],
+      "paired_delta": {
+        "n_pairs": 2,
+        "mean": -0.05422365665435791,
+        "sd": 0.0025138066325837635,
+        "eval_se": 0.0004424321522866766
+      },
+      "paired_delta_adamw": {
+        "n_pairs": 2,
+        "mean": -0.05422365665435791,
+        "sd": 0.0025138066325837635,
+        "eval_se": 0.0004424321522866766
+      },
+      "paired_delta_soap_nom": {
+        "n_pairs": 2,
+        "mean": -0.012518882751464844,
+        "sd": 0.002559156641581486,
+        "eval_se": 0.0003749840120659798
+      },
+      "paired_delta_soap_tuned": {
+        "n_pairs": 2,
+        "mean": -0.009379863739013672,
+        "sd": 0.00437012242839758,
+        "eval_se": 0.0005179204099149103
+      },
+      "paired_delta_kl": {
+        "n_pairs": 2,
+        "mean": 0.002774953842163086,
+        "sd": 0.002871717670138276,
+        "eval_se": 0.0002902357069930393
+      },
+      "paired_delta_same_method_grid": {
+        "n_pairs": 2,
+        "mean": 0.0028363466262817383,
+        "sd": 0.00356208304874672,
+        "eval_se": 0.0002906879043131307
+      },
+      "label": "1-sided Coupled KL-Shampoo ($1.3\\mathrm{e}{-3}$)",
+      "state": {
+        "kind": "shampoo_kl",
+        "config": {
+          "cap": 1536
+        },
+        "p_mat": 339738624,
+        "state_elems": 1274019840,
+        "state_bytes": 3170893824,
+        "state_elem_ratio": 3.75,
+        "bytes_per_param": 9.333333333333334,
+        "mib_analytic": 3024.0,
+        "gib_analytic": 2.953125,
+        "mib_measured": 3024.0000343322754,
+        "rel_err_vs_measured": -1.1353265542606336e-08
+      },
+      "state_elem_ratio": 3.75,
+      "bytes_per_param": 9.333333333333334,
+      "timing": {
+        "source": "systems_bench_steady_20261213 full_models[417m] (unloaded 1-GPU, bs=128, 20261212 preset median fb + opt)",
+        "fb_med_ms": 2518.15,
+        "opt_ord_ms": 28.95,
+        "opt_ref_ms": 249.1,
+        "opt_mean_ms": 77.48,
+        "step_ms": 2595.63,
+        "opt_pct": 2.9850171249369133,
+        "est_1gpu_hours": 23.072266666666668
+      },
+      "reach_adamw": {
+        "definition": "first step at which dev CE <= same-seed AdamW final dev CE (linear interpolation on the eval grid)",
+        "steps_by_seed": [
+          25467.89530721487,
+          24918.603643538485
+        ],
+        "eval_brackets_by_seed": [
+          [
+            24000,
+            27200
+          ],
+          [
+            24000,
+            27200
+          ]
+        ],
+        "frac_steps_mean": 0.7872890461055212,
+        "frac_time_vs_adamw": 0.8089332774160487
+      },
+      "gain_frac_of_dense_kl": 0.9513154124637396
     },
     "shampoo_kl_1side": {
       "pending": false,
@@ -3490,9 +4180,15 @@
       },
       "paired_delta_kl": {
         "n_pairs": 2,
-        "mean": -0.0038971900939941406,
-        "sd": 0.0026893061097831264,
-        "eval_se": 0.00026468081531136426
+        "mean": -6.139278411865234e-05,
+        "sd": 0.0006903653786084443,
+        "eval_se": 0.0003770669727671838
+      },
+      "paired_delta_same_method_grid": {
+        "n_pairs": 2,
+        "mean": 0.0,
+        "sd": 0.0,
+        "eval_se": 0.0
       },
       "label": "1-sided Coupled KL-Shampoo",
       "state": {
@@ -3541,7 +4237,178 @@
         "frac_steps_mean": 0.7958670353967999,
         "frac_time_vs_adamw": 0.8177470936698873
       },
-      "gain_frac_of_dense_kl": 1.0733066942923388
+      "gain_frac_of_dense_kl": 1.0010770926446075
+    },
+    "shampoo_kl_1side_lr2.5e-3": {
+      "pending": false,
+      "n_seeds": 2,
+      "seeds": [
+        206,
+        207
+      ],
+      "lr": 0.0025,
+      "world_sizes": [
+        2
+      ],
+      "sealed_mean": 2.771187901496887,
+      "sealed_sd": 0.0015208268816671003,
+      "sealed_eval_se": 0.012768029394358893,
+      "sealed_ppl": 15.97760255917608,
+      "dev_mean": 2.8039742708206177,
+      "dev_sd": 0.001280758432549048,
+      "fq_mean": 2.8384008169174195,
+      "fq_sd": 0.0016312853422443259,
+      "opt_ms_mean": 73.66334274511667,
+      "step_ms_mean": 1744.9298814655995,
+      "mat_mb": 3024.0000343322754,
+      "aux_mb": 589.2599563598633,
+      "peak_mem_gib": 16.819162845611572,
+      "fb_qr_total": 0,
+      "fb_proc_total": 0,
+      "fb_ref_total": 0,
+      "graph_breaks_total": 0,
+      "per_seed": [
+        {
+          "missing": false,
+          "run_name": "shampoo_kl_1side_lr2.5e-3_s206",
+          "seed": 206,
+          "lr": 0.0025,
+          "aux_lr": 0.0006,
+          "warmup_steps": 500,
+          "steps": 32000,
+          "tokens_total": 4194304000,
+          "world_size": 2,
+          "final_dev_ce": 2.804879903793335,
+          "fq_dev_ce": 2.8395543098449707,
+          "sealed_ce": 2.772263288497925,
+          "sealed_ppl": 15.994793907295358,
+          "sealed_se": 0.012829445884133034,
+          "opt_ms": 73.39129997075601,
+          "step_ms": 1744.9311770900028,
+          "mat_mb": 3024.0000343322754,
+          "aux_mb": 589.2599563598633,
+          "peak_mem_gib": 16.819162845611572,
+          "graph_breaks": 0,
+          "fallbacks": {
+            "proc": 0,
+            "qr": 0,
+            "refresh": 0,
+            "fallback_causes": null
+          }
+        },
+        {
+          "missing": false,
+          "run_name": "shampoo_kl_1side_lr2.5e-3_s207",
+          "seed": 207,
+          "lr": 0.0025,
+          "aux_lr": 0.0006,
+          "warmup_steps": 500,
+          "steps": 32000,
+          "tokens_total": 4194304000,
+          "world_size": 2,
+          "final_dev_ce": 2.8030686378479004,
+          "fq_dev_ce": 2.8372473239898683,
+          "sealed_ce": 2.7701125144958496,
+          "sealed_ppl": 15.960429688472136,
+          "sealed_se": 0.012711846147255106,
+          "opt_ms": 73.93538551947732,
+          "step_ms": 1744.9285858411959,
+          "mat_mb": 3024.0000343322754,
+          "aux_mb": 589.2599563598633,
+          "peak_mem_gib": 16.819162845611572,
+          "graph_breaks": 0,
+          "fallbacks": {
+            "proc": 0,
+            "qr": 0,
+            "refresh": 0,
+            "fallback_causes": null
+          }
+        }
+      ],
+      "paired_delta": {
+        "n_pairs": 2,
+        "mean": -0.05061626434326172,
+        "sd": 0.0004639525084079215,
+        "eval_se": 0.0003477992372033335
+      },
+      "paired_delta_adamw": {
+        "n_pairs": 2,
+        "mean": -0.05061626434326172,
+        "sd": 0.0004639525084079215,
+        "eval_se": 0.0003477992372033335
+      },
+      "paired_delta_soap_nom": {
+        "n_pairs": 2,
+        "mean": -0.008911490440368652,
+        "sd": 0.0005093025174056435,
+        "eval_se": 0.00026293545385750865
+      },
+      "paired_delta_soap_tuned": {
+        "n_pairs": 2,
+        "mean": -0.0057724714279174805,
+        "sd": 0.0023202683042217384,
+        "eval_se": 0.0002642796480626088
+      },
+      "paired_delta_kl": {
+        "n_pairs": 2,
+        "mean": 0.006382346153259277,
+        "sd": 0.0008218635459624336,
+        "eval_se": 0.0005506293731550874
+      },
+      "paired_delta_same_method_grid": {
+        "n_pairs": 2,
+        "mean": 0.00644373893737793,
+        "sd": 0.0015122289245708778,
+        "eval_se": 0.0003058608093675488
+      },
+      "label": "1-sided Coupled KL-Shampoo ($2.5\\mathrm{e}{-3}$)",
+      "state": {
+        "kind": "shampoo_kl",
+        "config": {
+          "cap": 1536
+        },
+        "p_mat": 339738624,
+        "state_elems": 1274019840,
+        "state_bytes": 3170893824,
+        "state_elem_ratio": 3.75,
+        "bytes_per_param": 9.333333333333334,
+        "mib_analytic": 3024.0,
+        "gib_analytic": 2.953125,
+        "mib_measured": 3024.0000343322754,
+        "rel_err_vs_measured": -1.1353265542606336e-08
+      },
+      "state_elem_ratio": 3.75,
+      "bytes_per_param": 9.333333333333334,
+      "timing": {
+        "source": "systems_bench_steady_20261213 full_models[417m] (unloaded 1-GPU, bs=128, 20261212 preset median fb + opt)",
+        "fb_med_ms": 2518.15,
+        "opt_ord_ms": 28.95,
+        "opt_ref_ms": 249.1,
+        "opt_mean_ms": 77.48,
+        "step_ms": 2595.63,
+        "opt_pct": 2.9850171249369133,
+        "est_1gpu_hours": 23.072266666666668
+      },
+      "reach_adamw": {
+        "definition": "first step at which dev CE <= same-seed AdamW final dev CE (linear interpolation on the eval grid)",
+        "steps_by_seed": [
+          26493.643779741673,
+          26337.809918445986
+        ],
+        "eval_brackets_by_seed": [
+          [
+            24000,
+            27200
+          ],
+          [
+            24000,
+            27200
+          ]
+        ],
+        "frac_steps_mean": 0.8254914640341822,
+        "frac_time_vs_adamw": 0.8481859601418126
+      },
+      "gain_frac_of_dense_kl": 0.8880262852434124
     },
     "sf_factored_r384": {
       "pending": false,
@@ -3655,9 +4522,9 @@
       },
       "paired_delta_kl": {
         "n_pairs": 2,
-        "mean": 0.01020503044128418,
-        "sd": 0.0016470988398057387,
-        "eval_se": 0.00026771882379203547
+        "mean": 0.014040827751159668,
+        "sd": 0.00035184189136894337,
+        "eval_se": 0.0004417347918867762
       },
       "label": "SpikeFlat-KL (Fact.-$V, r=384$)",
       "state": {
@@ -3709,7 +4576,7 @@
         "frac_steps_mean": 0.8263389735653199,
         "frac_time_vs_adamw": 0.8501787571094223
       },
-      "gain_frac_of_dense_kl": 0.8080419407931617
+      "gain_frac_of_dense_kl": 0.7536636835731869
     },
     "sf_factored_r256": {
       "pending": false,
@@ -3823,9 +4690,9 @@
       },
       "paired_delta_kl": {
         "n_pairs": 2,
-        "mean": 0.013801813125610352,
-        "sd": 0.001133918812337093,
-        "eval_se": 0.000261070461291082
+        "mean": 0.01763761043548584,
+        "sd": 0.0008650219188375891,
+        "eval_se": 0.0004569504312592376
       },
       "label": "SpikeFlat-KL (Fact.-$V, r=256$)",
       "state": {
@@ -3877,7 +4744,7 @@
         "frac_steps_mean": 0.8377764822642993,
         "frac_time_vs_adamw": 0.8552239407715809
       },
-      "gain_frac_of_dense_kl": 0.7403859521663281
+      "gain_frac_of_dense_kl": 0.6905606946933841
     }
   },
   "exp_417m_archived": {

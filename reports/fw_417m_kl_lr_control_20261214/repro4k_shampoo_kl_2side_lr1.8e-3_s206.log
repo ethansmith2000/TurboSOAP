@@ -1,0 +1,8 @@
+/venv/main/lib/python3.12/site-packages/torch/_dynamo/utils.py:3895: UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /pytorch/aten/src/ATen/native/layer_norm.cpp:344.)
+  return node.target(*args, **kwargs)  # type: ignore[operator]
+[repro4k_shampoo_kl_2side_lr1.8e-3_s206] params=416,974,080 init=cbcb405ff7 g1=6598c8f359 val0=11.0952
+[repro4k_shampoo_kl_2side_lr1.8e-3_s206] step= 3000/4000 (0.393B tok) dev_ce=3.3720 elapsed=8436.5s
+[repro4k_shampoo_kl_2side_lr1.8e-3_s206] step= 3400/4000 (0.446B tok) dev_ce=3.3382 elapsed=9566.9s
+[repro4k_shampoo_kl_2side_lr1.8e-3_s206] step= 3700/4000 (0.485B tok) dev_ce=3.3208 elapsed=10417.3s
+[repro4k_shampoo_kl_2side_lr1.8e-3_s206] step= 4000/4000 (0.524B tok) dev_ce=3.3006 elapsed=11267.7s
+DONE [repro4k_shampoo_kl_2side_lr1.8e-3_s206] dev_ce=3.3006 fq=3.3329 mat=7632MB opt=264.0ms step=2799.9ms peak=19.49GiB gb=0 wall=11268s

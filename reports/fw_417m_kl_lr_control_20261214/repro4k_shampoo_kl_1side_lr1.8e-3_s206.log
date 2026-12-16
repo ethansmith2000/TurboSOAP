@@ -1,0 +1,14 @@
+W1215 09:22:46.781000 2827285 site-packages/torch/distributed/run.py:851] 
+W1215 09:22:46.781000 2827285 site-packages/torch/distributed/run.py:851] *****************************************
+W1215 09:22:46.781000 2827285 site-packages/torch/distributed/run.py:851] Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+W1215 09:22:46.781000 2827285 site-packages/torch/distributed/run.py:851] *****************************************
+/venv/main/lib/python3.12/site-packages/torch/_dynamo/utils.py:3895: UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /pytorch/aten/src/ATen/native/layer_norm.cpp:344.)
+  return node.target(*args, **kwargs)  # type: ignore[operator]
+/venv/main/lib/python3.12/site-packages/torch/_dynamo/utils.py:3895: UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /pytorch/aten/src/ATen/native/layer_norm.cpp:344.)
+  return node.target(*args, **kwargs)  # type: ignore[operator]
+[repro4k_shampoo_kl_1side_lr1.8e-3_s206] params=416,974,080 init=cbcb405ff7 g1=3bd23447a1 val0=11.0952
+[repro4k_shampoo_kl_1side_lr1.8e-3_s206] step= 3000/4000 (0.393B tok) dev_ce=3.3618 elapsed=5760.1s
+[repro4k_shampoo_kl_1side_lr1.8e-3_s206] step= 3400/4000 (0.446B tok) dev_ce=3.3296 elapsed=6529.6s
+[repro4k_shampoo_kl_1side_lr1.8e-3_s206] step= 3700/4000 (0.485B tok) dev_ce=3.3097 elapsed=7106.8s
+[repro4k_shampoo_kl_1side_lr1.8e-3_s206] step= 4000/4000 (0.524B tok) dev_ce=3.2901 elapsed=7684.3s
+DONE [repro4k_shampoo_kl_1side_lr1.8e-3_s206] dev_ce=3.2901 fq=3.3228 mat=3024MB opt=73.2ms step=1909.4ms peak=16.82GiB gb=0 wall=7684s

@@ -47,7 +47,7 @@ To refresh a basis $Q_{\mathrm{old}}$ against the current factor $C_t$, SOAP tak
 \end{equation}
 Because $C_t$ has changed little since the last refresh, one multiplication by $C_t$ pulls $Q_{\mathrm{old}}$ most of the way toward the current eigenvectors, and the sort keeps the columns ordered by estimated eigenvalue. The step handles large rotations and eigenvalue crossings without a step size. Every method in this paper uses it, on a full basis, a leading panel, or a thin sketch.
 
-The alternative we tested, a clamped skew-symmetric tangent step $\tilde Q = Q_{\mathrm{old}}(I + A)$ with one Newton--Schulz retraction, is $0.035$--$0.050$ nats worse inside one-sided SOAP at 417M (\cref{sec:causal_ladder}); we did not test it in the other methods.
+A cheaper alternative is a first-order tangent step $\tilde Q = Q_{\mathrm{old}}(I + A)$ with $A$ skew-symmetric, followed by a Newton--Schulz retraction. The one configuration we ran at 417M, a clamped step with one retraction used at every refresh in place of the orthogonalization, was $0.035$--$0.050$ nats worse inside one-sided SOAP in single-seed 4,000-step runs (\cref{tab:abl_tracking}, Part~B). It was not combined with periodic full refreshes, and one configuration does not rule the approach out.
 
 \subsection{Full Tracking: Batched One-Sided SOAP}
 \label{sec:full_basis_impl}
@@ -76,7 +76,25 @@ Instead of Householder QR on one tensor at a time, we orthogonalize same-shape l
 \subsection{Partial Tracking: ProcrustesSOAP}
 \label{sec:procrustes}
 
-One-sided SOAP still refreshes a full $d_{\mathrm{model}} \times d_{\mathrm{model}}$ basis at $O(d_{\mathrm{model}}^3)$ cost, which dominates optimizer time once $d_{\mathrm{model}} \ge 4096$ (\cref{tab:systems_mem}). When the curvature spectrum is heavy-tailed, most of the rotation between refreshes happens in the leading eigenspace. \emph{ProcrustesSOAP} therefore refreshes only a leading panel $Q_1 \in \R^{d \times k}$ with $k = d/8$ every 10 steps, at $O(d^2 k)$ cost, moves the tail $Q_2 \in \R^{d \times (d-k)}$ only as much as orthogonality requires, and resets with a full refresh every 50 steps (pseudocode in \cref{app:procrustes_details}).
+\begin{algorithm}[t]
+\caption{ProcrustesSOAP panel refresh on one axis}
+\label{alg:procrustes}
+\small
+\begin{algorithmic}[1]
+\Require Factor $C_t \in \R^{d\times d}$, basis $Q_{\mathrm{old}}$, rotated moments $(M', V')$, panel width $k$
+\State Sort columns by $\alpha_i = \sum_j V'_{ij}$ and split at $k$ into head and tail: $[Q_1, Q_2]$, $(M'_1, M'_2)$, $(V'_1, V'_2)$
+\State $U_1 \gets \operatorname{CholeskyQR}(C_t Q_1)$ \Comment{refresh the leading panel}
+\State $M_o \gets Q_1^\top U_1$;\quad $R_p \gets \poly(M_o)$;\quad $S_0 \gets R_p^\top M_o$ \Comment{align it with the old panel}
+\State $X \gets Q_2^\top U_1$;\quad $W_1 \gets X \big(I_k + \sym(S_0)\big)^{-1}$
+\State $Q_{2,\mathrm{new}} \gets Q_2 - (U_1 + Q_1 R_p) W_1^\top$;\quad $Q_{\mathrm{new}} \gets [U_1, Q_{2,\mathrm{new}}]$ \Comment{minimal tail rotation}
+\State $M'_{1,\mathrm{new}} \gets M_o^\top M'_1 + X^\top M'_2$;\quad $M'_{2,\mathrm{new}} \gets M'_2 - W_1(M'_{1,\mathrm{new}} + R_p^\top M'_1)$ \Comment{$O(mnk)$ transport}
+\State $V'_{1,\mathrm{new}} \gets (M_o^\top)^{\odot 2} V'_1 + T_{12}^{\odot 2} V'_2$;\quad $V'_{2,\mathrm{new}} \gets T_{21}^{\odot 2} V'_1 + d_{\mathrm{tail}} \odot V'_2$
+\Statex \hspace{\algorithmicindent} with $T_{12} = X^\top$, $T_{21} = -X R_p^\top$, and $d_{\mathrm{tail},j} = \max(0,\, 1 - \|X_{j,:}\|_2^2)$
+\State If the acceptance test fails, keep $(Q_{\mathrm{old}}, M', V')$ unchanged \Comment{\cref{app:procrustes_details}}
+\end{algorithmic}
+\end{algorithm}
+
+One-sided SOAP still refreshes a full $d_{\mathrm{model}} \times d_{\mathrm{model}}$ basis at $O(d_{\mathrm{model}}^3)$ cost, which dominates optimizer time once $d_{\mathrm{model}} \ge 4096$ (\cref{tab:systems_mem}). When the factor's spectrum is heavy-tailed, most of the rotation between refreshes happens in the leading eigenspace. \emph{ProcrustesSOAP} therefore refreshes only a leading panel $Q_1 \in \R^{d \times k}$ with $k = d/8$ every 10 steps, at $O(d^2 k)$ cost, moves the tail $Q_2 \in \R^{d \times (d-k)}$ only as much as orthogonality requires, and resets with a full refresh every 50 steps. \Cref{alg:procrustes} lists one panel refresh; its three parts are:
 \begin{enumerate}[leftmargin=1.5em,itemsep=2pt,topsep=3pt]
   \item \textbf{Refresh the leading panel.} Order the columns of $Q_{\mathrm{old}} = [Q_1, Q_2]$ by the row sums $\alpha_i = \sum_j V'_{ij}$, form $Z_1 = C_t Q_1$, and orthonormalize it with Cholesky-QR in FP32 to get $U_1 \in \Stiefel(d, k)$. The score is free and approximates a Rayleigh quotient: $\sum_j (G'_{t,ij})^2 = q_{L,i}^\top G_t G_t^\top q_{L,i}$ whenever $Q_R$ is orthogonal, and $V'$ is a running average of those squares.
   \item \textbf{Align the panel and complete the tail.} Among orthonormal bases of $\operatorname{col}(U_1)$, the one closest to $Q_1$ solves an orthogonal Procrustes problem whose solution is the polar factor $R_p = \poly(M_o)$ of the overlap $M_o = Q_1^\top U_1$. With $S_0 = R_p^\top M_o$ and $X = Q_2^\top U_1 \in \R^{(d-k) \times k}$,
@@ -96,7 +114,7 @@ One-sided SOAP still refreshes a full $d_{\mathrm{model}} \times d_{\mathrm{mode
 \end{enumerate}
 
 \paragraph{Computing the polar factor.}
-In the first 1,000 steps of a 124M run, the median singular value of the overlap $M_o$ is $0.995$, but about $1\%$ of refreshes contain singular values below $0.1$, as small as $3\times 10^{-4}$, which fixed-coefficient Newton--Schulz iterations and BF16 arithmetic do not resolve; these small values come from rounding in the refresh arithmetic and not from the subspaces (\cref{app:procrustes_details}). We therefore compute $R_p$ in FP32 with eight steps of Polar Express~\citep{amsel2025polarexpress}, and accept a panel update only if $\frac{1}{2}\fnorm{S_0 - S_0^\top} < 10^{-2}$, which bounds $\opnorm{U_1^\top Q_{2,\mathrm{new}}}$; a rejected matrix keeps its old basis and moments until the next reset. Fewer than $0.03\%$ of panel updates were rejected in the 417M runs (\cref{app:procrustes_details}).
+In the first 1,000 steps of a 124M run, the median singular value of the overlap $M_o$ is $0.995$, but about $1\%$ of refreshes contain singular values below $0.1$, as small as $3\times 10^{-4}$; these come from rounding in the refresh arithmetic and not from the subspaces (\cref{app:procrustes_details}). A polar iteration has to bring every singular value to one, and Newton--Schulz with fixed coefficients needs many more steps for values this small. We therefore compute $R_p$ in FP32 with eight steps of Polar Express~\citep{amsel2025polarexpress}, whose coefficients change from step to step. QDWH~\citep{nakatsukasa2010qdwh} or an SVD would serve the same purpose; Polar Express needs only matrix multiplications. In a 4,000-step check with the panel product in strict FP32, five steps were enough (\cref{tab:abl_tracking}). We accept a panel update only if $\frac{1}{2}\fnorm{S_0 - S_0^\top} < 10^{-2}$, which bounds $\opnorm{U_1^\top Q_{2,\mathrm{new}}}$; a rejected matrix keeps its old basis and moments until the next reset. Fewer than $0.03\%$ of panel updates were rejected in the 417M runs (\cref{app:procrustes_details}).
 
 \subsection{Low-Rank Tracking Inside SOAP: CoreRes-SOAP}
 \label{sec:coreres}

@@ -196,13 +196,13 @@ def make_fig0_overview() -> None:
         t.set_x(lx + sw + pad_in)
         lx += sw + pad_in + w + gap_in
 
-    # ---- shared step (every method): reuse the previous basis, apply new curvature, re-orthogonalize ----
+    # ---- shared step (every method): reuse the previous basis, multiply by the current factor, re-orthogonalize ----
     sy, sh = 6.08, 0.86
     _box(ax, 0.06, sy, W_IN - 0.12, sh, '#f8fafc', C_DARK, lw=1.6, rad=0.08, z=1)
     ax.text(0.26, sy + sh / 2, 'Shared step', fontsize=fs + 0.6, fontweight='bold', color=C_DARK, ha='left', va='center', zorder=6)
     steps = [
         (3.22, r'previous basis $Q_{t-1}$'),
-        (5.78, r'new curvature $C_t\,Q_{t-1}$'),
+        (5.78, r'apply factor $C_t\,Q_{t-1}$'),
         (8.18, 're-orthogonalize'),
         (10.30, r'new basis $Q_t$'),
     ]

@@ -37,9 +37,9 @@ Bases are refreshed every 5 steps with the batched orthogonalization of \cref{se
 \emph{SpikeFlat-KL} replaces both dense factors with thin sketches $(Y_L, Q_L)$ and $(Y_R, Q_R)$ of the kind used in CoreRes-SOAP, where $Q_L \in \Stiefel(m, s_L)$ and $Q_R \in \Stiefel(n, s_R)$. One rank rule applies to every matrix: an axis of width $d$ gets rank $r_d = \min(r_{\mathrm{cap}}, \operatorname{round}(\rho d), \lfloor d/2 \rfloor)$ and sketch width $s_d = \min(d, r_d + 32)$. The sketches and two scalar traces accumulate the coupled statistics in $O(mnr)$ per step:
 \begin{align}
   Y_L &\leftarrow \beta_C Y_L + \frac{1-\beta_C}{n} (H_t P_R)(H_t P_R)^\top Q_L, &
-  \widehat{\tr}_L &\leftarrow \beta_C \widehat{\tr}_L + \frac{1-\beta_C}{n} \fnorm{H_t P_R}^2, \\
+  \widehat{\tr}_L &\leftarrow \beta_C \widehat{\tr}_L + \frac{1-\beta_C}{n} \fnorm{H_t P_R}^2, \label{eq:sketch_L} \\
   Y_R &\leftarrow \beta_C Y_R + \frac{1-\beta_C}{m} (P_L H_t)^\top(P_L H_t) Q_R, &
-  \widehat{\tr}_R &\leftarrow \beta_C \widehat{\tr}_R + \frac{1-\beta_C}{m} \fnorm{P_L H_t}^2,
+  \widehat{\tr}_R &\leftarrow \beta_C \widehat{\tr}_R + \frac{1-\beta_C}{m} \fnorm{P_L H_t}^2, \label{eq:sketch_R}
 \end{align}
 where $H_t$ is the gradient, optionally pre-scaled by a diagonal second moment (defined below). A refresh, every 2 steps after a short warmup, balances the two traces as in \cref{sec:dense_kl}, orthonormalizes each sketch, and re-expresses it in the new basis (\cref{lem:transport}). The directions outside the sketch share one eigenvalue, chosen to minimize the same forward KL divergence~\citep{tipping1999ppca,sun2026proklshampoo}:
 
@@ -49,32 +49,20 @@ For $C \succ 0$, fixed $Q \in \Stiefel(d, r)$ with $r < d$, and diagonal $\Lambd
 \end{proposition}
 
 \begin{algorithm}[t]
-\caption{SpikeFlat-KL step ($t \ge 2$) and coupled pair refresh}
+\caption{SpikeFlat-KL step for one matrix, with the default factored second moment}
 \label{alg:spikeflat}
 \small
 \begin{algorithmic}[1]
-\Require Gradient $G_t \in \R^{m\times n}$, BF16 momentum $M_{t-1}$ (plus FP32 $(v_{\mathrm{row}}, v_{\mathrm{col}})$ or BF16 $V_{t-1}$ when a second moment is used), incoming whiteners $(P_L, P_R)$, FP32 sketches and traces $(Y_L, \widehat{\tr}_L, Y_R, \widehat{\tr}_R)$
-\State $M_t \gets \beta_1 M_{t-1} + (1-\beta_1) G_t$;\quad $\hat M_t \gets M_t / (1-\beta_1^t)$
-\If{Factored-$V$}
-  \State $v_{\mathrm{row}} \gets \beta_2 v_{\mathrm{row}} + (1-\beta_2)\operatorname{mean}_{\mathrm{col}}(G_t^{\odot 2})$;\quad $v_{\mathrm{col}} \gets \beta_2 v_{\mathrm{col}} + (1-\beta_2)\operatorname{mean}_{\mathrm{row}}(G_t^{\odot 2})$
-  \State $\hat v_{\mathrm{row}} \gets v_{\mathrm{row}}/(1-\beta_2^t)$;\; $\hat v_{\mathrm{col}} \gets v_{\mathrm{col}}/(1-\beta_2^t)$;\; $\hat V_t \gets (\hat v_{\mathrm{row}} \hat v_{\mathrm{col}}^\top)/\max(\operatorname{mean}(\hat v_{\mathrm{row}}), 10^{-30})$
-  \State $H_v \gets (\sqrt{\hat V_t} + \epsilon)^{-1/2}$;\quad $H_t \gets H_v^{\odot 2} \odot G_t$
-\ElsIf{Dense-$V$}
-  \State $V_t \gets \beta_2 V_{t-1} + (1-\beta_2) (G_t \odot G_t)$;\quad $H_v \gets (\sqrt{V_t / (1-\beta_2^t)} + \epsilon)^{-1/2}$;\quad $H_t \gets H_v^{\odot 2} \odot G_t$
-\Else
-  \State $H_v \gets \mathbf{1}$;\quad $H_t \gets G_t$ \Comment{Zero-$V$}
-\EndIf
-\State $U_t \gets H_v \odot [P_L (H_v \odot \hat M_t) P_R]$;\quad $\tilde U_t \gets U_t \min(1, \tau_{\mathrm{rms}} / \operatorname{RMS}(U_t))$
-\State $W_t \gets (W_{t-1} - \eta\, \tilde U_t)(1 - \eta \lambda_{\mathrm{wd}})$
-\State Coupled products ($O(mnr)$): $A_R \gets H_t P_R$,\; $A_L \gets P_L H_t$
-\State $Y_L \gets \beta_C Y_L + \frac{1-\beta_C}{n} A_R (A_R^\top Q_L)$;\quad $\widehat{\tr}_L \gets \beta_C \widehat{\tr}_L + \frac{1-\beta_C}{n}\fnorm{A_R}^2$
-\State $Y_R \gets \beta_C Y_R + \frac{1-\beta_C}{m} A_L^\top (A_L Q_R)$;\quad $\widehat{\tr}_R \gets \beta_C \widehat{\tr}_R + \frac{1-\beta_C}{m}\fnorm{A_L}^2$
-\If{refresh step} \Comment{every step for $t \le 15$, then every 2; prepares $P_{t+1}$}
-  \State Balance scales: $\gamma \gets \sqrt{(\widehat{\tr}_L / m) / (\widehat{\tr}_R / n)}$;\; $(Y_L, \widehat{\tr}_L) \mathrel{/}= \gamma$;\; $(Y_R, \widehat{\tr}_R) \mathrel{*}= \gamma$
-  \For{each side $\in \{L, R\}$}
-    \State Sort $(Y, Q)$ by $q_i^\top y_i$;\; $U, \mathrm{ok} \gets \operatorname{CholeskyQR}(Y)$ in IEEE FP32
-    \State Where the check fails, replace $U$ by a Householder $\mathrm{QR}(Y)$; then $Y \gets Y (Q^\top U)$
-    \State $Q \gets \mathrm{BF16}(U)$; recompute $(\{w_i\}, w_\perp)$ from $\ell_i$, $\bar\lambda_\perp$, $\delta$ (\cref{eq:woodbury})
+\Require Gradient $G_t$, momentum $M_{t-1}$, second moments $(v_{\mathrm{row}}, v_{\mathrm{col}})$, whiteners $(P_L, P_R)$, and for each side a sketch, basis, and trace $(Y, Q, \widehat{\tr})$
+\State Update $M_t$, $v_{\mathrm{row}}$, $v_{\mathrm{col}}$ as running averages and bias-correct them
+\State $H_v \gets (\sqrt{\hat V_t} + \epsilon)^{-1/2}$;\quad $H_t \gets H_v^{\odot 2} \odot G_t$ \Comment{second-moment scaling, \cref{eq:factored_v}}
+\State $U_t \gets H_v \odot [P_L (H_v \odot \hat M_t) P_R]$;\quad cap its RMS and apply it with weight decay \Comment{\cref{eq:sf_update}}
+\State Update $(Y_L, \widehat{\tr}_L)$ and $(Y_R, \widehat{\tr}_R)$ from $H_t P_R$ and $P_L H_t$ \Comment{$O(mnr)$, \cref{eq:sketch_L,eq:sketch_R}}
+\If{refresh step} \Comment{every 2 steps after a short warmup}
+  \State Balance the two traces by $\gamma$ \Comment{\cref{sec:dense_kl}}
+  \For{each side}
+    \State Sort columns by $q_i^\top y_i$;\quad $U \gets \operatorname{CholeskyQR}(Y)$;\quad $Y \gets Y (Q^\top U)$;\quad $Q \gets U$
+    \State Recompute $w_i$, $w_\perp$, and the whitener $P$ \Comment{\cref{eq:woodbury}}
   \EndFor
 \EndIf
 \end{algorithmic}
@@ -99,6 +87,7 @@ The whitener can be wrapped in a diagonal second moment in three ways: none (\em
   \hat V_t = \frac{\hat v_{\mathrm{row}}\, \hat v_{\mathrm{col}}^\top}{\operatorname{mean}(\hat v_{\mathrm{row}})}, \qquad
   H_v = \big(\sqrt{\hat V_t} + \epsilon\big)^{-1/2}, \qquad
   H_t = H_v^{\odot 2} \odot G_t .
+  \label{eq:factored_v}
 \end{equation}
 $H_t$ feeds the sketches, and $H_v$ is applied on both sides of the whitener before the RMS cap and decoupled weight decay:
 \begin{equation}
@@ -107,6 +96,7 @@ $H_t$ feeds the sketches, and $H_v$ is applied on both sides of the whitener bef
   \tilde{U}_t = U_t \cdot \min\!\Big(1,\, \frac{\tau_{\mathrm{rms}}}{\operatorname{RMS}(U_t)}\Big), \\
   W_t &= (W_{t-1} - \eta\, \tilde{U}_t)(1 - \eta \lambda_{\mathrm{wd}}).
 \end{aligned}
+  \label{eq:sf_update}
 \end{equation}
 Before the cap, the update is a symmetric positive definite linear map of $\hat M_t$. Its determinant equals, and its condition number does not exceed, that of the inverse square root of the curvature implied by composing the two preconditioners (\cref{prop:sandwich} in \cref{app:proofs}); this does not by itself imply descent on $G_t$ or after capping.
 

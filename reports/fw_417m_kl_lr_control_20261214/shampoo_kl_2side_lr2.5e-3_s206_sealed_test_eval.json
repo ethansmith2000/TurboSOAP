@@ -1,0 +1,8 @@
+{
+  "run_name": "shampoo_kl_2side_lr2.5e-3_s206",
+  "split": "sealed_test",
+  "step": 32000,
+  "ce": 2.7721498012542725,
+  "ppl": 15.992978805219446,
+  "n_windows": 4096
+}

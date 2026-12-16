@@ -1,0 +1,15 @@
+/venv/main/lib/python3.12/site-packages/torch/_dynamo/utils.py:3895: UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /pytorch/aten/src/ATen/native/layer_norm.cpp:344.)
+  return node.target(*args, **kwargs)  # type: ignore[operator]
+[shampoo_kl_2side_lr1.3e-3_s207] params=416,974,080 init=5cf05a1d69 g1=09159b517b val0=11.0983
+[shampoo_kl_2side_lr1.3e-3_s207] step= 4000/32000 (0.524B tok) dev_ce=3.2831 elapsed=11288.8s
+[shampoo_kl_2side_lr1.3e-3_s207] step= 8000/32000 (1.049B tok) dev_ce=3.1352 elapsed=22540.0s
+[shampoo_kl_2side_lr1.3e-3_s207] step=12000/32000 (1.573B tok) dev_ce=3.0499 elapsed=33793.4s
+[shampoo_kl_2side_lr1.3e-3_s207] step=16000/32000 (2.097B tok) dev_ce=2.9833 elapsed=45046.2s
+[shampoo_kl_2side_lr1.3e-3_s207] step=20000/32000 (2.621B tok) dev_ce=2.9217 elapsed=56297.4s
+[shampoo_kl_2side_lr1.3e-3_s207] step=24000/32000 (3.146B tok) dev_ce=2.8661 elapsed=67548.5s
+[shampoo_kl_2side_lr1.3e-3_s207] step=27200/32000 (3.565B tok) dev_ce=2.8293 elapsed=76550.9s
+[shampoo_kl_2side_lr1.3e-3_s207] step=28000/32000 (3.670B tok) dev_ce=2.8230 elapsed=78808.1s
+[shampoo_kl_2side_lr1.3e-3_s207] step=29600/32000 (3.880B tok) dev_ce=2.8103 elapsed=83314.2s
+[shampoo_kl_2side_lr1.3e-3_s207] step=32000/32000 (4.194B tok) dev_ce=2.7983 elapsed=90069.3s
+EVAL [shampoo_kl_2side_lr1.3e-3_s207/sealed_test] step=32000 ce=2.7649 ppl=15.88
+DONE [shampoo_kl_2side_lr1.3e-3_s207] dev_ce=2.7983 fq=2.8254 mat=7632MB opt=255.9ms step=2810.9ms peak=19.49GiB gb=0 wall=90069s
